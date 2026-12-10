@@ -1,0 +1,468 @@
+import { useState } from 'react';
+import {
+  Accessibility, Bell, Building, CheckCircle2, Cloud, CreditCard, Database,
+  Download, Fingerprint, Globe, History, KeyRound, LayoutGrid, LifeBuoy, LockKeyhole,
+  MapPin, Palette, Plus, Save, ScanLine, Settings, Shield, ShieldCheck, Smartphone,
+  Sun, Timer, UserPlus, Users, WifiOff, type LucideIcon,
+} from 'lucide-react';
+import { accounts, condo } from '../data';
+import { useApp } from '../store';
+import type { Role } from '../types';
+import { Badge, Button, Card, Field, Modal, PageHeader, QRCode, SectionTitle, StatCard, inputClass } from '../ui';
+import { fmtDate, fmtShort } from '../utils';
+
+const ROLE_LABEL: Record<Role, string> = {
+  sindico: 'Síndico',
+  morador: 'Morador',
+  porteiro: 'Porteiro',
+  prestador: 'Prestador',
+  admin: 'Superusuário',
+};
+
+function Toggle({ checked, onChange, label, description }: { checked: boolean; onChange: (value: boolean) => void; label: string; description?: string }) {
+  return (
+    <div className="flex items-center justify-between gap-4 border-b border-slate-100 py-2.5 last:border-0">
+      <div className="min-w-0">
+        <p className="text-sm font-semibold text-slate-700">{label}</p>
+        {description && <p className="text-[11px] text-slate-400">{description}</p>}
+      </div>
+      <button
+        type="button"
+        role="switch"
+        aria-checked={checked}
+        aria-label={label}
+        onClick={() => onChange(!checked)}
+        className={`relative h-6 w-11 shrink-0 rounded-full transition ${checked ? 'bg-brand-600' : 'bg-slate-300'}`}
+      >
+        <span className={`absolute top-0.5 h-5 w-5 rounded-full bg-white shadow transition-all ${checked ? 'left-[22px]' : 'left-0.5'}`} />
+      </button>
+    </div>
+  );
+}
+
+/* -------------------------------------------------------------------------- */
+/* Admin                                                                       */
+/* -------------------------------------------------------------------------- */
+
+const CONDOMINIOS = [
+  { ...condo, atual: true },
+  { id: 'c-2', nome: 'Edifício Vista Parque', endereco: 'Av. Central, 120 · Belo Horizonte/MG', blocos: 2, unidades: 36, sindico: 'Helena Prado', atual: false },
+  { id: 'c-3', nome: 'Condomínio Vila Nova', endereco: 'Rua dos Ipês, 88 · Montes Claros/MG', blocos: 4, unidades: 72, sindico: 'Rafael Nunes', atual: false },
+];
+
+const MODULOS = [
+  { nome: 'Comunicados e avisos', descricao: 'Mural, comunicados fixados e convocações.' },
+  { nome: 'Portaria digital', descricao: 'Controle de acesso, movimentações e encomendas.' },
+  { nome: 'Convites QR Code', descricao: 'Tokens de visitante, prestador e evento.' },
+  { nome: 'Reservas de áreas', descricao: 'Agenda de salão, churrasqueira e quadra.' },
+  { nome: 'Enquetes e votações', descricao: 'Consultas e deliberações online.' },
+  { nome: 'Financeiro', descricao: 'Receitas, despesas e prestação de contas.' },
+  { nome: 'Assembleias', descricao: 'Pautas, proposições e atas.' },
+  { nome: 'Inteligência de gestão', descricao: 'Indicadores e insights para o síndico.' },
+];
+
+const PLANOS = [
+  { nome: 'Starter', preco: 'R$ 199/mês', recursos: ['Até 30 unidades', 'Comunicados e reservas', 'Suporte por e-mail'], destaque: false },
+  { nome: 'Profissional', preco: 'R$ 399/mês', recursos: ['Até 100 unidades', 'Portaria digital e QR Code', 'Financeiro e relatórios', 'Suporte prioritário'], destaque: true },
+  { nome: 'Enterprise', preco: 'Sob consulta', recursos: ['Múltiplos condomínios', 'API e integrações', 'Gerente de conta dedicado'], destaque: false },
+];
+
+export function AdminPage() {
+  const { log, notify } = useApp();
+  const [modulos, setModulos] = useState<Record<string, boolean>>({
+    'Comunicados e avisos': true,
+    'Portaria digital': true,
+    'Convites QR Code': true,
+    'Reservas de áreas': true,
+    'Enquetes e votações': true,
+    Financeiro: true,
+    Assembleias: true,
+    'Inteligência de gestão': true,
+  });
+
+  const cadastrarCondominio = () => {
+    log('Solicitou cadastro de condomínio', 'Cadastro iniciado pelo superusuário');
+    notify('Solicitação registrada. Nossa equipe entrará em contato para a implantação.', 'info');
+  };
+  const criarContaSindico = () => {
+    log('Solicitou criação de conta de síndico', 'Convite enviado para novo administrador');
+    notify('Convite para conta de síndico enviado (simulação).', 'info');
+  };
+  const alternarModulo = (nome: string, valor: boolean) => {
+    setModulos((prev) => ({ ...prev, [nome]: valor }));
+    log('Alterou configuração de módulo', `${nome}: ${valor ? 'ativado' : 'desativado'}`);
+    notify(`Módulo "${nome}" ${valor ? 'ativado' : 'desativado'}.`, 'info');
+  };
+
+  return (
+    <div className="space-y-5">
+      <PageHeader
+        eyebrow="Superusuário"
+        title="Administração da plataforma"
+        subtitle="Condomínios, contas, módulos, planos e suporte técnico."
+        action={<Button icon={<Plus size={16} />} onClick={cadastrarCondominio}>Cadastrar condomínio</Button>}
+      />
+
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <StatCard label="Condomínios" value={CONDOMINIOS.length} icon={<Building size={18} />} tone="blue" />
+        <StatCard label="Contas de acesso" value={accounts.length} icon={<Users size={18} />} tone="violet" />
+        <StatCard label="Módulos ativos" value={Object.values(modulos).filter(Boolean).length} icon={<LayoutGrid size={18} />} tone="green" />
+        <StatCard label="Plano atual" value="Profissional" icon={<CreditCard size={18} />} tone="amber" />
+      </div>
+
+      <div>
+        <SectionTitle title="Condomínios" action={<Button size="sm" variant="secondary" icon={<Plus size={14} />} onClick={cadastrarCondominio}>Novo</Button>} />
+        <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
+          {CONDOMINIOS.map((c) => (
+            <Card key={c.id} className="p-4">
+              <div className="flex items-start justify-between gap-2">
+                <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-brand-50 text-brand-700"><Building size={19} /></span>
+                {c.atual && <Badge tone="green">Ambiente atual</Badge>}
+              </div>
+              <p className="mt-3 text-sm font-bold text-slate-900">{c.nome}</p>
+              <p className="mt-1 flex items-start gap-1.5 text-xs text-slate-500"><MapPin size={13} className="mt-0.5 shrink-0" />{c.endereco}</p>
+              <div className="mt-3 flex flex-wrap gap-2 border-t border-slate-100 pt-3">
+                <Badge tone="slate">{c.blocos} blocos</Badge>
+                <Badge tone="slate">{c.unidades} unidades</Badge>
+                <Badge tone="blue">Síndico: {c.sindico}</Badge>
+              </div>
+            </Card>
+          ))}
+        </div>
+      </div>
+
+      <div className="grid gap-4 lg:grid-cols-2">
+        <Card className="p-4">
+          <SectionTitle title="Usuários e contas" action={<Button size="sm" variant="secondary" icon={<UserPlus size={14} />} onClick={criarContaSindico}>Criar conta de síndico</Button>} />
+          <div className="divide-y divide-slate-100">
+            {accounts.map((a) => (
+              <div key={a.userId} className="flex items-center justify-between gap-3 py-3 first:pt-0 last:pb-0">
+                <div className="min-w-0">
+                  <p className="truncate text-sm font-semibold text-slate-800">{a.name}</p>
+                  <p className="text-[11px] text-slate-400">{a.unit ? `Unidade ${a.block}-${a.unit} · ` : ''}{a.condoId}</p>
+                </div>
+                <Badge tone={a.role === 'admin' ? 'violet' : a.role === 'sindico' ? 'blue' : 'slate'}>{ROLE_LABEL[a.role]}</Badge>
+              </div>
+            ))}
+          </div>
+        </Card>
+
+        <Card className="p-4">
+          <SectionTitle title="Módulos habilitados" action={<Badge tone="green">{Object.values(modulos).filter(Boolean).length}/{MODULOS.length} ativos</Badge>} />
+          <div className="grid gap-x-6 sm:grid-cols-2">
+            {MODULOS.map((m) => (
+              <Toggle key={m.nome} checked={modulos[m.nome]} onChange={(v) => alternarModulo(m.nome, v)} label={m.nome} description={m.descricao} />
+            ))}
+          </div>
+        </Card>
+      </div>
+
+      <div>
+        <SectionTitle title="Planos" />
+        <div className="grid gap-3 md:grid-cols-3">
+          {PLANOS.map((p) => (
+            <Card key={p.nome} className={`p-4 ${p.destaque ? 'border-brand-500/60 ring-1 ring-brand-500/30' : ''}`}>
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-sm font-bold text-slate-900">{p.nome}</p>
+                {p.destaque && <Badge tone="green">Plano atual</Badge>}
+              </div>
+              <p className="mt-2 text-xl font-extrabold text-brand-700">{p.preco}</p>
+              <ul className="mt-3 space-y-1.5">
+                {p.recursos.map((r) => <li key={r} className="flex items-start gap-1.5 text-xs text-slate-500"><CheckCircle2 size={13} className="mt-0.5 shrink-0 text-emerald-500" />{r}</li>)}
+              </ul>
+            </Card>
+          ))}
+        </div>
+      </div>
+
+      <Card className="p-4">
+        <SectionTitle title="Suporte técnico" action={<Button size="sm" variant="secondary" icon={<LifeBuoy size={14} />} onClick={() => { log('Abriu chamado de suporte'); notify('Chamado de suporte aberto (simulação).', 'info'); }}>Abrir chamado</Button>} />
+        <div className="grid gap-3 sm:grid-cols-3">
+          <div className="rounded-xl bg-slate-50 p-3"><p className="text-[11px] font-semibold uppercase text-slate-400">E-mail</p><p className="mt-1 text-sm font-semibold text-slate-700">suporte@condogestor.com.br</p></div>
+          <div className="rounded-xl bg-slate-50 p-3"><p className="text-[11px] font-semibold uppercase text-slate-400">Telefone</p><p className="mt-1 text-sm font-semibold text-slate-700">(38) 4000-1234</p></div>
+          <div className="rounded-xl bg-slate-50 p-3"><p className="text-[11px] font-semibold uppercase text-slate-400">Atendimento</p><p className="mt-1 text-sm font-semibold text-slate-700">Seg.–sex., 9h às 18h</p></div>
+        </div>
+      </Card>
+    </div>
+  );
+}
+
+/* -------------------------------------------------------------------------- */
+/* Segurança                                                                   */
+/* -------------------------------------------------------------------------- */
+
+const RECURSOS_SEGURANCA: { titulo: string; descricao: string; icon: LucideIcon }[] = [
+  { titulo: 'Login seguro', descricao: 'Autenticação com credenciais criptografadas e bloqueio por tentativas.', icon: LockKeyhole },
+  { titulo: 'Recuperação de senha', descricao: 'Fluxo controlado por e-mail com tokens de uso único e validade curta.', icon: KeyRound },
+  { titulo: 'Autenticação em dois fatores', descricao: 'Camada extra de proteção por código temporário para contas sensíveis.', icon: Fingerprint },
+  { titulo: 'Permissões por função', descricao: 'Síndico, morador, porteiro, prestador e admin com acessos separados.', icon: Shield },
+  { titulo: 'Auditoria', descricao: 'Registro de ações com usuário, papel, data e hora de cada operação.', icon: History },
+  { titulo: 'Criptografia', descricao: 'Dados trafegados e armazenados com proteção criptográfica.', icon: Database },
+  { titulo: 'Backup', descricao: 'Cópias automáticas e recuperação assistida das informações.', icon: Cloud },
+  { titulo: 'Sessões', descricao: 'Controle de sessões ativas e encerramento remoto quando necessário.', icon: Smartphone },
+  { titulo: 'LGPD', descricao: 'Tratamento de dados pessoais com finalidade, transparência e exclusão.', icon: ShieldCheck },
+];
+
+const CUIDADOS_QR = [
+  'Token aleatório e imprevisível gerado para cada convite.',
+  'Uso único ou controlado por limite de usos e data de validade.',
+  'Bloqueio imediato do convite em caso de perda ou compartilhamento.',
+  'Limite de tentativas inválidas antes do bloqueio automático.',
+  'Histórico completo de emissões e validações consultável na auditoria.',
+  'Proteção contra captura e reenvio indevido do QR Code.',
+];
+
+export function SegurancaPage() {
+  const { state, log, notify, twoFactorEnabled, setupTwoFactor, enableTwoFactor, disableTwoFactor } = useApp();
+  const [twoFAModal, setTwoFAModal] = useState<'setup' | 'disable' | null>(null);
+  const [setupData, setSetupData] = useState<{ secret: string; uri: string } | null>(null);
+  const [codigo2FA, setCodigo2FA] = useState('');
+
+  const abrirSetup = async () => {
+    const data = await setupTwoFactor();
+    if (!data) return;
+    setSetupData(data);
+    setCodigo2FA('');
+    setTwoFAModal('setup');
+  };
+
+  const confirmar2FA = async () => {
+    const ok = twoFAModal === 'setup' ? await enableTwoFactor(codigo2FA.trim()) : await disableTwoFactor(codigo2FA.trim());
+    if (ok) {
+      setTwoFAModal(null);
+      setSetupData(null);
+      setCodigo2FA('');
+    }
+  };
+
+  return (
+    <div className="space-y-5">
+      <PageHeader
+        eyebrow="Sistema"
+        title="Segurança e auditoria"
+        subtitle="Recursos de proteção, histórico de ações e boas práticas dos QR Codes."
+        action={<Button variant="secondary" icon={<Download size={16} />} onClick={() => { log('Exportou relatório de auditoria', `${state.audit.length} registros`); notify('Relatório de auditoria exportado (simulação).', 'info'); }}>Exportar relatório de auditoria</Button>}
+      />
+
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <StatCard label="Recursos ativos" value={RECURSOS_SEGURANCA.length} icon={<ShieldCheck size={18} />} tone="green" />
+        <StatCard label="Ações auditadas" value={state.audit.length} icon={<History size={18} />} tone="blue" />
+        <StatCard label="Convites ativos" value={state.invites.filter((i) => i.status === 'ativo').length} icon={<ScanLine size={18} />} tone="violet" />
+        <StatCard label="Validações QR" value={state.movements.filter((m) => m.via === 'QR Code').length} icon={<KeyRound size={18} />} tone="amber" />
+      </div>
+
+      <div>
+        <SectionTitle title="Recursos de proteção" />
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+          {RECURSOS_SEGURANCA.map((r) => {
+            const Icon = r.icon;
+            return (
+              <Card key={r.titulo} className="p-4">
+                <div className="flex items-start justify-between gap-2">
+                  <span className="grid h-9 w-9 place-items-center rounded-xl bg-brand-50 text-brand-600"><Icon size={17} /></span>
+                  <Badge tone="green">Ativo</Badge>
+                </div>
+                <p className="mt-3 text-sm font-bold text-slate-900">{r.titulo}</p>
+                <p className="mt-1 text-xs leading-relaxed text-slate-500">{r.descricao}</p>
+              </Card>
+            );
+          })}
+        </div>
+      </div>
+
+      <Card className="p-5">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="flex items-start gap-3">
+            <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-brand-50 text-brand-600"><Smartphone size={20} /></span>
+            <div>
+              <p className="text-sm font-bold text-slate-900">Verificação em duas etapas</p>
+              <p className="mt-1 max-w-xl text-xs leading-relaxed text-slate-500">Proteja sua conta com um código temporário gerado por aplicativo autenticador (TOTP). O código é exigido após a senha.</p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2">
+            <Badge tone={twoFactorEnabled ? 'green' : 'amber'}>{twoFactorEnabled ? 'Ativa' : 'Desativada'}</Badge>
+            {twoFactorEnabled ? (
+              <Button size="sm" variant="secondary" icon={<LockKeyhole size={14} />} onClick={() => { setCodigo2FA(''); setTwoFAModal('disable'); }}>Desativar</Button>
+            ) : (
+              <Button size="sm" icon={<KeyRound size={14} />} onClick={abrirSetup}>Configurar</Button>
+            )}
+          </div>
+        </div>
+      </Card>
+
+      <Card className="border-amber-200/80 bg-amber-50/50 p-4">
+        <div className="flex items-start gap-3">
+          <span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-white text-amber-600 shadow-sm"><ScanLine size={18} /></span>
+          <div>
+            <p className="text-sm font-bold text-slate-800">Segurança dos QR Codes</p>
+            <p className="mt-1 text-xs text-slate-600">O QR Code é uma credencial temporária e deve ser tratado como uma chave de acesso.</p>
+            <ul className="mt-3 grid gap-2 sm:grid-cols-2">
+              {CUIDADOS_QR.map((c) => (
+                <li key={c} className="flex items-start gap-2 text-xs text-slate-600"><CheckCircle2 size={14} className="mt-0.5 shrink-0 text-amber-600" />{c}</li>
+              ))}
+            </ul>
+          </div>
+        </div>
+      </Card>
+
+      <Card className="p-4">
+        <SectionTitle title="Linha do tempo de auditoria" action={<Badge tone="slate">Últimas {Math.min(state.audit.length, 8)} ações</Badge>} />
+        <div className="ml-2 border-l border-slate-200 pl-5">
+          {state.audit.slice(0, 8).map((a) => (
+            <div key={a.id} className="relative pb-5 last:pb-0">
+              <span className="absolute -left-[26px] top-1 grid h-3 w-3 place-items-center rounded-full bg-brand-500 ring-4 ring-white" />
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <div>
+                  <p className="text-sm font-semibold text-slate-800">{a.acao}</p>
+                  <p className="text-xs text-slate-500">{a.usuario} · {ROLE_LABEL[a.papel]}</p>
+                  {a.detalhe && <p className="mt-0.5 text-[11px] text-slate-400">{a.detalhe}</p>}
+                </div>
+                <span className="whitespace-nowrap text-[11px] text-slate-400">{fmtShort(a.data)} · {a.hora}</span>
+              </div>
+            </div>
+          ))}
+        </div>
+      </Card>
+
+      <Modal
+        open={twoFAModal === 'setup'}
+        onClose={() => setTwoFAModal(null)}
+        title="Ativar verificação em duas etapas"
+        subtitle="Escaneie o QR Code com Google Authenticator, Authy ou outro aplicativo TOTP."
+        footer={<><Button variant="secondary" onClick={() => setTwoFAModal(null)}>Cancelar</Button><Button onClick={confirmar2FA} disabled={codigo2FA.trim().length !== 6}>Ativar 2FA</Button></>}
+      >
+        {setupData && (
+          <div className="space-y-4">
+            <div className="flex justify-center"><QRCode value={setupData.uri} size={190} /></div>
+            <div className="rounded-xl bg-slate-50 p-3">
+              <p className="text-[11px] font-semibold text-slate-500">Chave secreta (uso manual)</p>
+              <p className="mt-1 break-all font-mono text-xs text-slate-800">{setupData.secret}</p>
+            </div>
+            <Field label="Código de 6 dígitos" hint="Confirme com o código gerado pelo aplicativo">
+              <input value={codigo2FA} onChange={(e) => setCodigo2FA(e.target.value.replace(/\D/g, '').slice(0, 6))} className={`${inputClass} text-center font-mono text-lg tracking-[.35em]`} placeholder="000000" inputMode="numeric" />
+            </Field>
+            <p className="text-[11px] leading-relaxed text-amber-700">Guarde a chave secreta em local seguro. Sem ela e sem o aplicativo, será necessário contatar o administrador.</p>
+          </div>
+        )}
+      </Modal>
+
+      <Modal
+        open={twoFAModal === 'disable'}
+        onClose={() => setTwoFAModal(null)}
+        title="Desativar verificação em duas etapas"
+        subtitle="Informe um código atual do aplicativo autenticador para confirmar."
+        footer={<><Button variant="secondary" onClick={() => setTwoFAModal(null)}>Cancelar</Button><Button variant="danger" onClick={confirmar2FA} disabled={codigo2FA.trim().length !== 6}>Desativar</Button></>}
+      >
+        <Field label="Código de 6 dígitos">
+          <input value={codigo2FA} onChange={(e) => setCodigo2FA(e.target.value.replace(/\D/g, '').slice(0, 6))} className={`${inputClass} text-center font-mono text-lg tracking-[.35em]`} placeholder="000000" inputMode="numeric" />
+        </Field>
+      </Modal>
+    </div>
+  );
+}
+
+/* -------------------------------------------------------------------------- */
+/* Configurações                                                               */
+/* -------------------------------------------------------------------------- */
+
+export function ConfiguracoesPage() {
+  const { online, log, notify } = useApp();
+  const [nome, setNome] = useState(condo.nome);
+  const [endereco, setEndereco] = useState(condo.endereco);
+  const [push, setPush] = useState(true);
+  const [email, setEmail] = useState(true);
+  const [temaEscuro, setTemaEscuro] = useState(false);
+  const [idioma, setIdioma] = useState('PT-BR');
+  const [altoContraste, setAltoContraste] = useState(false);
+  const [modoOffline, setModoOffline] = useState(true);
+  const [tentativasQr, setTentativasQr] = useState('5');
+
+  const salvar = () => {
+    log('Atualizou preferências do condomínio', `${nome} · idioma ${idioma}`);
+    notify('Preferências salvas com sucesso.');
+  };
+
+  return (
+    <div className="space-y-5">
+      <PageHeader
+        eyebrow="Sistema"
+        title="Configurações"
+        subtitle="Preferências do condomínio, notificações, aparência e segurança."
+        action={<Button icon={<Save size={16} />} onClick={salvar}>Salvar preferências</Button>}
+      />
+
+      <div className="grid gap-4 lg:grid-cols-2">
+        <Card className="p-4">
+          <SectionTitle title="Dados do condomínio" />
+          <div className="space-y-4">
+            <Field label="Nome"><input className={inputClass} value={nome} onChange={(e) => setNome(e.target.value)} /></Field>
+            <Field label="Endereço"><input className={inputClass} value={endereco} onChange={(e) => setEndereco(e.target.value)} /></Field>
+            <div className="grid grid-cols-2 gap-3">
+              <Field label="Blocos"><input className={inputClass} value={condo.blocos} readOnly /></Field>
+              <Field label="Unidades"><input className={inputClass} value={condo.unidades} readOnly /></Field>
+            </div>
+            <p className="text-[11px] text-slate-400">Síndico responsável: {condo.sindico} · Identificador {condo.id}</p>
+          </div>
+        </Card>
+
+        <Card className="p-4">
+          <SectionTitle title="Notificações" />
+          <Toggle checked={push} onChange={setPush} label="Notificações push" description="Avisos de ocorrências, encomendas e reservas no dispositivo." />
+          <Toggle checked={email} onChange={setEmail} label="Notificações por e-mail" description="Resumos diários e comunicados importantes." />
+          <div className="mt-4 rounded-xl bg-slate-50 p-3 text-xs text-slate-500">
+            <span className="inline-flex items-center gap-1.5 font-semibold text-slate-700"><Cloud size={14} /> Sincronização: {online ? 'online' : 'offline'}</span>
+            <p className="mt-1">Alterações feitas sem conexão ficam na fila e são enviadas automaticamente.</p>
+          </div>
+        </Card>
+      </div>
+
+      <div className="grid gap-4 lg:grid-cols-2">
+        <Card className="p-4">
+          <SectionTitle title="Aparência e acessibilidade" />
+          <Field label="Idioma">
+            <select className={inputClass} value={idioma} onChange={(e) => setIdioma(e.target.value)}>
+              <option value="PT-BR">Português (Brasil)</option>
+              <option value="EN">English</option>
+            </select>
+          </Field>
+          <div className="mt-3">
+            <Toggle checked={temaEscuro} onChange={setTemaEscuro} label="Tema escuro" description="Reduz o brilho em ambientes com pouca luz." />
+            <Toggle checked={altoContraste} onChange={setAltoContraste} label="Alto contraste" description="Melhora a leitura para pessoas com baixa visão." />
+          </div>
+          <div className="mt-3 flex flex-wrap gap-2 text-slate-400">
+            <Sun size={16} /><Palette size={16} /><Globe size={16} /><Accessibility size={16} />
+          </div>
+        </Card>
+
+        <Card className="p-4">
+          <SectionTitle title="Segurança e sincronização" />
+          <Toggle checked={modoOffline} onChange={setModoOffline} label="Modo offline" description="Permite registrar dados sem conexão e sincronizar depois." />
+          <div className="mt-4">
+            <Field label="Limite de tentativas QR" hint="Número de tentativas inválidas antes do bloqueio do convite.">
+              <input className={inputClass} type="number" min={1} max={10} value={tentativasQr} onChange={(e) => setTentativasQr(e.target.value)} />
+            </Field>
+          </div>
+          <div className="mt-4 flex flex-wrap gap-2">
+            <Badge tone="green"><Bell size={12} /> Push {push ? 'ativo' : 'inativo'}</Badge>
+            <Badge tone="blue"><WifiOff size={12} /> Offline {modoOffline ? 'ativo' : 'inativo'}</Badge>
+            <Badge tone="amber"><Timer size={12} /> {tentativasQr || '—'} tentativas</Badge>
+          </div>
+          <p className="mt-4 text-[11px] text-slate-400">Última atualização das preferências: {fmtDate(new Date().toISOString().slice(0, 10))}</p>
+        </Card>
+      </div>
+
+      <Card className="p-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <span className="grid h-9 w-9 place-items-center rounded-xl bg-brand-50 text-brand-600"><Settings size={17} /></span>
+            <div>
+              <p className="text-sm font-bold text-slate-800">Pronto para aplicar?</p>
+              <p className="text-xs text-slate-500">Revise as preferências e salve para registrar a alteração na auditoria.</p>
+            </div>
+          </div>
+          <Button icon={<Save size={16} />} onClick={salvar}>Salvar preferências</Button>
+        </div>
+      </Card>
+    </div>
+  );
+}

@@ -1,0 +1,422 @@
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { seed } from './data';
+import type { AppState, Attachment, AuditEntry, Invite, Item, ListKey, Movement, QueueItem, Session } from './types';
+import { nowTime, todayISO, uid } from './utils';
+
+const STATE_KEY = 'condogestor.state.v1';
+const TOKEN_KEY = 'condogestor.token';
+const API_BASE = ((import.meta.env.VITE_API_BASE as string | undefined) || '').replace(/\/$/, '');
+const apiUrl = (path: string) => `${API_BASE}/api${path}`;
+
+function loadState(): AppState {
+  try {
+    const raw = localStorage.getItem(STATE_KEY);
+    if (!raw) return seed;
+    const parsed = JSON.parse(raw) as Partial<AppState>;
+    return { ...seed, ...parsed, session: null };
+  } catch {
+    return seed;
+  }
+}
+
+type Toast = { id: string; text: string; kind: 'success' | 'error' | 'info' };
+
+interface StoreValue {
+  state: AppState;
+  session: Session | null;
+  online: boolean;
+  busy: boolean;
+  syncing: boolean;
+  demoRequired: boolean;
+  demoKey: string | null;
+  configLoading: boolean;
+  twoFactorEnabled: boolean;
+  toasts: Toast[];
+  setDemoKey: (key: string) => Promise<boolean>;
+  login: (email: string, password: string) => Promise<{ ok: boolean; twoFactorRequired?: boolean }>;
+  verifyTwoFactor: (code: string) => Promise<boolean>;
+  setupTwoFactor: () => Promise<{ secret: string; uri: string } | null>;
+  enableTwoFactor: (code: string) => Promise<boolean>;
+  disableTwoFactor: (code: string) => Promise<boolean>;
+  logout: () => void;
+  validateInvite: (token: string) => Promise<{ ok: boolean; message: string }>;
+  uploadFiles: (entidade: string, registroId: string, files: File[]) => Promise<number>;
+  saveSignature: (entidade: string, registroId: string, nome: string, dataUrl: string) => Promise<boolean>;
+  add: <K extends ListKey>(key: K, item: Item<K>) => void;
+  update: <K extends ListKey>(key: K, id: string, patch: Partial<Item<K>>) => void;
+  remove: <K extends ListKey>(key: K, id: string) => void;
+  log: (acao: string, detalhe?: string) => void;
+  notify: (text: string, kind?: Toast['kind']) => void;
+  sync: () => Promise<void>;
+  refresh: () => Promise<void>;
+  dismissToast: (id: string) => void;
+}
+
+const StoreContext = createContext<StoreValue | null>(null);
+
+const getToken = () => localStorage.getItem(TOKEN_KEY);
+const getDemoKey = () => {
+  try { return sessionStorage.getItem('condogestor.demoKey'); } catch { return null; }
+};
+
+async function api<T>(path: string, options: RequestInit = {}): Promise<T> {
+  const token = getToken();
+  const demoKey = getDemoKey();
+  const res = await fetch(apiUrl(path), {
+    ...options,
+    headers: {
+      'Content-Type': 'application/json',
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      ...(demoKey ? { 'x-demo-key': demoKey } : {}),
+      ...(options.headers ?? {}),
+    },
+  });
+  if (!res.ok) {
+    let message = `Erro ${res.status}`;
+    try {
+      const body = (await res.json()) as { error?: string };
+      message = body.error || message;
+    } catch { /* resposta sem corpo */ }
+    throw new Error(message);
+  }
+  if (res.status === 204) return undefined as T;
+  return (await res.json()) as T;
+}
+
+export function StoreProvider({ children }: { children: ReactNode }) {
+  const [state, setState] = useState<AppState>(loadState);
+  const [online, setOnline] = useState(() => (typeof navigator === 'undefined' ? true : navigator.onLine));
+  const [busy, setBusy] = useState(false);
+  const [syncing, setSyncing] = useState(false);
+  const [demoRequired, setDemoRequired] = useState(false);
+  const [demoKey, setDemoKeyState] = useState<string | null>(getDemoKey);
+  const [configLoading, setConfigLoading] = useState(true);
+  const [twoFactorEnabled, setTwoFactorEnabled] = useState(false);
+  const [toasts, setToasts] = useState<Toast[]>([]);
+  const timerRef = useRef<number | undefined>(undefined);
+  const chainRef = useRef<Promise<unknown>>(Promise.resolve());
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STATE_KEY, JSON.stringify(state));
+    } catch { /* armazenamento indisponível */ }
+  }, [state]);
+
+  useEffect(() => {
+    const on = () => setOnline(true);
+    const off = () => setOnline(false);
+    window.addEventListener('online', on);
+    window.addEventListener('offline', off);
+    if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
+    return () => {
+      window.removeEventListener('online', on);
+      window.removeEventListener('offline', off);
+    };
+  }, []);
+
+  useEffect(() => {
+    void fetch(apiUrl('/config'))
+      .then((r) => r.json())
+      .then((c: { demoRequired?: boolean }) => setDemoRequired(!!c.demoRequired))
+      .catch(() => {})
+      .finally(() => setConfigLoading(false));
+  }, []);
+
+  const dismissToast = useCallback((id: string) => setToasts((t) => t.filter((x) => x.id !== id)), []);
+
+  const setDemoKey = useCallback(async (key: string) => {
+    try {
+      const res = await fetch(apiUrl('/verify-key'), { headers: { 'x-demo-key': key } });
+      if (!res.ok) return false;
+      sessionStorage.setItem('condogestor.demoKey', key);
+      setDemoKeyState(key);
+      return true;
+    } catch {
+      return false;
+    }
+  }, []);
+
+  const notify = useCallback((text: string, kind: Toast['kind'] = 'success') => {
+    const id = uid();
+    setToasts((t) => [...t, { id, text, kind }]);
+    window.clearTimeout(timerRef.current);
+    timerRef.current = window.setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), 4200);
+  }, []);
+
+  const fail = useCallback((e: unknown) => notify(e instanceof Error ? e.message : 'Falha de comunicação com o servidor.', 'error'), [notify]);
+
+  const runSequential = useCallback((task: () => Promise<unknown>) => {
+    chainRef.current = chainRef.current.then(task).catch(fail);
+    return chainRef.current;
+  }, [fail]);
+
+  const refresh = useCallback(async () => {
+    try {
+      const server = await api<AppState>('/state');
+      setState((s) => ({ ...server, session: s.session, queue: s.queue }));
+    } catch (e) {
+      fail(e);
+    }
+  }, [fail]);
+
+  useEffect(() => {
+    const tokenInicial = getToken();
+    if (!tokenInicial) return;
+    void (async () => {
+      try {
+        const me = await api<{ session: Session; twoFactorEnabled?: boolean }>('/me');
+        const server = await api<AppState>('/state');
+        setState({ ...server, session: me.session, queue: [] });
+        setTwoFactorEnabled(!!me.twoFactorEnabled);
+      } catch {
+        // Só remove se ainda for o mesmo token: um login novo pode ter acontecido nesse intervalo.
+        if (getToken() === tokenInicial) localStorage.removeItem(TOKEN_KEY);
+      }
+    })();
+  }, []);
+
+  const login = useCallback(async (email: string, password: string) => {
+    setBusy(true);
+    try {
+      const data = await api<{ token?: string; session?: Session; twoFactorRequired?: boolean; tempToken?: string }>('/auth/login', {
+        method: 'POST', body: JSON.stringify({ email, password }),
+      });
+      if (data.twoFactorRequired && data.tempToken) {
+        sessionStorage.setItem('condogestor.tempToken', data.tempToken);
+        return { ok: false, twoFactorRequired: true };
+      }
+      if (!data.token || !data.session) return { ok: false };
+      localStorage.setItem(TOKEN_KEY, data.token);
+      const server = await api<AppState>('/state');
+      setState({ ...server, session: data.session, queue: [] });
+      notify(`Bem-vindo(a), ${data.session.name.split(' ')[0]}!`);
+      return { ok: true };
+    } catch (e) {
+      fail(e);
+      return { ok: false };
+    } finally {
+      setBusy(false);
+    }
+  }, [notify, fail]);
+
+  const verifyTwoFactor = useCallback(async (code: string) => {
+    setBusy(true);
+    try {
+      const tempToken = sessionStorage.getItem('condogestor.tempToken') ?? '';
+      const data = await api<{ token: string; session: Session }>('/auth/2fa/verify', {
+        method: 'POST', body: JSON.stringify({ tempToken, code }),
+      });
+      sessionStorage.removeItem('condogestor.tempToken');
+      localStorage.setItem(TOKEN_KEY, data.token);
+      const server = await api<AppState>('/state');
+      setState({ ...server, session: data.session, queue: [] });
+      setTwoFactorEnabled(true);
+      notify(`Bem-vindo(a), ${data.session.name.split(' ')[0]}!`);
+      return true;
+    } catch (e) {
+      fail(e);
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  }, [notify, fail]);
+
+  const setupTwoFactor = useCallback(async () => {
+    try {
+      const data = await api<{ secret: string; uri: string }>('/me/2fa/setup', { method: 'POST' });
+      return data;
+    } catch (e) {
+      fail(e);
+      return null;
+    }
+  }, [fail]);
+
+  const enableTwoFactor = useCallback(async (code: string) => {
+    try {
+      await api('/me/2fa/enable', { method: 'POST', body: JSON.stringify({ code }) });
+      setTwoFactorEnabled(true);
+      notify('Verificação em duas etapas ativada.');
+      return true;
+    } catch (e) {
+      fail(e);
+      return false;
+    }
+  }, [notify, fail]);
+
+  const disableTwoFactor = useCallback(async (code: string) => {
+    try {
+      await api('/me/2fa/disable', { method: 'POST', body: JSON.stringify({ code }) });
+      setTwoFactorEnabled(false);
+      notify('Verificação em duas etapas desativada.');
+      return true;
+    } catch (e) {
+      fail(e);
+      return false;
+    }
+  }, [notify, fail]);
+
+  const logout = useCallback(() => {
+    const token = getToken();
+    localStorage.removeItem(TOKEN_KEY);
+    setState((s) => ({ ...s, session: null }));
+    if (token) void fetch(apiUrl('/auth/logout'), { method: 'POST', headers: { Authorization: `Bearer ${token}`, ...(getDemoKey() ? { 'x-demo-key': getDemoKey()! } : {}) } }).catch(() => {});
+  }, []);
+
+  const validateInvite = useCallback(async (token: string) => {
+    try {
+      const data = await api<{ invite: Invite; movement: Movement }>('/invites/validate', {
+        method: 'POST', body: JSON.stringify({ token }),
+      });
+      setState((s) => ({
+        ...s,
+        invites: s.invites.map((i) => (i.id === data.invite.id ? data.invite : i)),
+        movements: [data.movement, ...s.movements],
+      }));
+      return { ok: true, message: `Entrada liberada para ${data.invite.nome}.` };
+    } catch (e) {
+      return { ok: false, message: e instanceof Error ? e.message : 'Falha ao validar o convite.' };
+    }
+  }, []);
+
+  const enqueue = useCallback((method: 'POST' | 'PATCH' | 'DELETE', collection: string, recordId: string, payload: unknown) => {
+    setState((s) => ({
+      ...s,
+      queue: [...s.queue, { id: uid(), acao: 'Sincronização pendente', entidade: collection, criadoEm: `${todayISO()} ${nowTime()}`, method, collection, recordId, payload } as QueueItem],
+    }));
+  }, []);
+
+  const add = useCallback(<K extends ListKey>(key: K, item: Item<K>) => {
+    setState((s) => ({ ...s, [key]: [item, ...(s[key] as unknown as unknown[])] }) as AppState);
+    if (!navigator.onLine) {
+      enqueue('POST', key, item.id, item);
+      return;
+    }
+    runSequential(() => api(`/${key}`, { method: 'POST', body: JSON.stringify(item) }));
+  }, [enqueue, runSequential]);
+
+  const update = useCallback(<K extends ListKey>(key: K, id: string, patch: Partial<Item<K>>) => {
+    setState((s) => ({
+      ...s,
+      [key]: (s[key] as unknown as { id: string }[]).map((x) => (x.id === id ? { ...x, ...patch } : x)),
+    }) as AppState);
+    if (!navigator.onLine) {
+      enqueue('PATCH', key, id, patch);
+      return;
+    }
+    runSequential(() => api(`/${key}/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(patch) }));
+  }, [enqueue, runSequential]);
+
+  const remove = useCallback(<K extends ListKey>(key: K, id: string) => {
+    setState((s) => ({ ...s, [key]: (s[key] as unknown as { id: string }[]).filter((x) => x.id !== id) }) as AppState);
+    if (!navigator.onLine) {
+      enqueue('DELETE', key, id, undefined);
+      return;
+    }
+    runSequential(() => api(`/${key}/${encodeURIComponent(id)}`, { method: 'DELETE' }));
+  }, [enqueue, runSequential]);
+
+  const fileToDataUrl = (file: File) => new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(new Error('Não foi possível ler a imagem.'));
+    reader.readAsDataURL(file);
+  });
+
+  const uploadFiles = useCallback(async (entidade: string, registroId: string, files: File[]) => {
+    let enviados = 0;
+    for (const file of files) {
+      if (!file.type.startsWith('image/')) continue;
+      if (file.size > 4 * 1024 * 1024) {
+        notify(`"${file.name}" passa de 4 MB e foi ignorado.`, 'error');
+        continue;
+      }
+      try {
+        const dataUrl = await fileToDataUrl(file);
+        const anexo: Attachment = {
+          id: uid(), entidade, registroId, nome: file.name, mime: file.type,
+          dataUrl, criadoEm: `${todayISO()} ${nowTime()}`,
+        };
+        add('attachments', anexo);
+        enviados += 1;
+      } catch (e) {
+        fail(e);
+      }
+    }
+    if (enviados) notify(`${enviados} anexo(s) enviado(s).`);
+    return enviados;
+  }, [add, notify, fail]);
+
+  const saveSignature = useCallback(async (entidade: string, registroId: string, nome: string, dataUrl: string) => {
+    const anexo: Attachment = {
+      id: uid(), entidade, registroId, nome: `Assinatura · ${nome}`, mime: 'image/png',
+      dataUrl, criadoEm: `${todayISO()} ${nowTime()}`
+    };
+    add('attachments', anexo);
+    notify('Assinatura digital salva no registro.');
+    return true;
+  }, [add, notify]);
+
+  const log = useCallback((acao: string, detalhe?: string) => {
+    const entry: AuditEntry = {
+      id: uid(),
+      acao,
+      usuario: state.session?.name ?? 'Sistema',
+      papel: state.session?.role ?? 'admin',
+      data: todayISO(),
+      hora: nowTime(),
+      detalhe,
+    };
+    setState((s) => ({ ...s, audit: [entry, ...s.audit] }));
+    if (navigator.onLine) runSequential(() => api('/audit', { method: 'POST', body: JSON.stringify({ acao, detalhe }) }));
+  }, [state.session, runSequential]);
+
+  const sync = useCallback(async () => {
+    if (!navigator.onLine) {
+      notify('Sem conexão. Aguarde a internet para sincronizar.', 'error');
+      return;
+    }
+    const pendentes = state.queue.filter((q) => q.method && q.collection);
+    if (!pendentes.length) {
+      await refresh();
+      notify('Tudo sincronizado. Nenhum registro pendente.', 'info');
+      return;
+    }
+    setSyncing(true);
+    let ok = 0;
+    try {
+      for (const q of pendentes) {
+        const path = `/${q.collection}/${encodeURIComponent(q.recordId ?? '')}`;
+        await api(q.method === 'POST' ? `/${q.collection}` : q.method === 'PATCH' ? path : path, {
+          method: q.method,
+          ...(q.method !== 'DELETE' ? { body: JSON.stringify(q.payload) } : {}),
+        });
+        ok += 1;
+      }
+      setState((s) => ({ ...s, queue: [] }));
+      await refresh();
+      notify(`${ok} registro(s) sincronizado(s) com sucesso.`);
+    } catch (e) {
+      fail(e);
+    } finally {
+      setSyncing(false);
+    }
+  }, [state.queue, notify, refresh, fail]);
+
+  useEffect(() => {
+    if (online && state.queue.length > 0 && !syncing) void sync();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [online]);
+
+  const value = useMemo<StoreValue>(
+    () => ({ state, session: state.session, online, busy, syncing, demoRequired, demoKey, configLoading, twoFactorEnabled, toasts, setDemoKey, login, verifyTwoFactor, setupTwoFactor, enableTwoFactor, disableTwoFactor, logout, validateInvite, uploadFiles, saveSignature, add, update, remove, log, notify, sync, refresh, dismissToast }),
+    [state, online, busy, syncing, demoRequired, demoKey, configLoading, twoFactorEnabled, toasts, setDemoKey, login, verifyTwoFactor, setupTwoFactor, enableTwoFactor, disableTwoFactor, logout, validateInvite, uploadFiles, saveSignature, add, update, remove, log, notify, sync, refresh, dismissToast],
+  );
+
+  return <StoreContext.Provider value={value}>{children}</StoreContext.Provider>;
+}
+
+export function useApp() {
+  const ctx = useContext(StoreContext);
+  if (!ctx) throw new Error('useApp deve ser usado dentro de StoreProvider');
+  return ctx;
+}

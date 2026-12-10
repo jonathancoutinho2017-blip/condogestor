@@ -1,0 +1,112 @@
+# CondoGestor
+
+Aplicativo de gestão condominial full-stack: **React + TypeScript + Vite + Tailwind** no frontend e **Node + Express + SQLite + JWT** no backend.
+
+## Como executar
+
+```bash
+npm install
+npm run dev      # sobe a API (3001) e o frontend (5173) juntos
+npm run build    # checagem de tipos + build de produção
+```
+
+Acesse **http://localhost:5173**.
+
+### Acesso pela internet (túnel temporário)
+
+Foi iniciado um túnel rápido do Cloudflare apontando para o frontend:
+
+- **URL pública:** `https://connectors-applications-internal-progressive.trycloudflare.com`
+- **Chave de acesso:** `CondoGestor-2026-MC`
+
+A chave é exigida antes do login (`/api/config`, `/api/verify-key` e header `x-demo-key`); fica salva apenas na sessão do navegador. Para subir novamente:
+
+```powershell
+& 'C:\Users\user\AppData\Local\Temp\opencode\cloudflared.exe' tunnel --no-autoupdate --url http://localhost:5173
+```
+
+> Túnel rápido é temporário: o endereço muda a cada reinício e só funciona enquanto o computador estiver ligado com o `npm run dev` rodando. Não compartilhe a URL/chave publicamente; para uso permanente, configure um túnel nomeado com conta Cloudflare ou hospede a aplicação.
+
+Se quiser rodar apenas uma parte:
+
+```bash
+npm run dev:api   # API em http://localhost:3001
+npm run dev:web   # frontend em http://localhost:5173 (usa proxy /api -> 3001)
+```
+
+> No PowerShell desta máquina pode ser necessário atualizar o `Path` antes dos comandos npm:
+> `$env:Path = [System.Environment]::GetEnvironmentVariable('Path','Machine') + ';' + [System.Environment]::GetEnvironmentVariable('Path','User')`
+
+## Perfis de demonstração
+
+Senha para todas as contas: **123456**.
+
+| Perfil | E-mail | Painel |
+| --- | --- | --- |
+| Síndico | `sindico@condominio.com.br` | Financeiro, ocorrências, reservas, comunicados e indicadores |
+| Morador (proprietário) | `carlos@email.com` | Comunicados, encomendas, reservas, convites e votações patrimoniais |
+| Morador (inquilino) | `juliana@email.com` | Permissões de inquilino |
+| Porteiro | `porteiro@condominio.com.br` | Entradas, saídas, visitantes, entregas, emergências e offline |
+| Prestador | `ricardo@eletricaluz.com.br` | Serviços atribuídos, agenda e ordens de serviço |
+| Administrador | `admin@condogestor.com.br` | Condomínios, usuários, permissões e configurações |
+
+## Backend
+
+- **Banco:** SQLite nativo do Node (`node:sqlite`), arquivo em `data/condogestor.db`, criado e populado automaticamente na primeira execução.
+- **Autenticação:** senhas com hash bcrypt e token JWT (12h). O frontend guarda o token e o revalida em `/api/me` ao recarregar.
+- **API:** `GET /api/health`, `GET /api/config`, `GET /api/verify-key`, `POST /api/auth/login`, `POST /api/auth/logout`, `POST /api/auth/2fa/verify`, `GET /api/me`, `POST /api/me/2fa/setup`, `POST /api/me/2fa/enable`, `POST /api/me/2fa/disable`, `GET /api/state`, `POST /api/invites/validate`, `POST /api/:collection`, `PATCH /api/:collection/:id`, `DELETE /api/:collection/:id`, `POST /api/audit`.
+- **Permissões:** middleware por perfil e coleção (ex.: morador cria ocorrência, mas não lança despesa; prestador atualiza apenas ordens de serviço; síndico/admin gerenciam cadastros).
+- **Validação de QR no servidor:** `POST /api/invites/validate` confere token, validade, cancelamento e limite de usos antes de liberar a entrada e registrar a movimentação. O frontend não decide mais a autorização sozinho.
+- **Proteção contra força bruta:** até 5 tentativas de login por e/IP e 12 validações de QR por IP a cada 15 minutos (além de 5 tentativas por token); respostas `429`.
+- **Sessões controladas:** cada login gera um `jti`; `POST /api/auth/logout` revoga o token, que passa a ser recusado com `401`.
+- **Verificação em duas etapas (2FA):** TOTP por aplicativo autenticador. `POST /api/me/2fa/setup` gera o segredo/QR, `enable`/`disable` confirmam com um código, e o login passa a exigir `POST /api/auth/2fa/verify` com token temporário de 5 minutos. A tela "Segurança e auditoria" gerencia a ativação.
+- **Auditoria:** todas as mutações, tentativas falhas de QR e ações relevantes são registradas no servidor; moradores não recebem o log.
+- **Backup automático:** cópia diária do SQLite em `data/backups/`, mantendo os 7 arquivos mais recentes.
+- **Cabeçalhos de segurança:** `X-Content-Type-Options`, `X-Frame-Options` e `Referrer-Policy`.
+- **Anexos reais:** fotos em ocorrências e ordens de serviço, e assinatura digital desenhada na retirada de encomendas, são convertidas em data URL, validadas no servidor (imagem, até 5 MB) e salvas na coleção `attachments` do SQLite.
+- **Offline:** o frontend enfileira operações no `localStorage` quando não há conexão e as replaya automaticamente ao voltar (com `POST`/`PATCH`/`DELETE`).
+
+Para produção, defina `JWT_SECRET`, `DEMO_KEY` e `PORT` por variáveis de ambiente. Sem `DEMO_KEY`, a tela de chave não aparece; com ela, todas as rotas `/api` (exceto config/verify/health) exigem o header `x-demo-key`.
+
+## Módulos implementados
+
+Comunicação (avisos por bloco, chat, enquetes, ocorrências), reservas com controle de conflito, portaria com convites QR e token aleatório, encomendas com assinatura simulada, veículos, emergências, moradores/unidades/funcionários, documentos com acesso por perfil, assembleias com quórum e atas, financeiro, manutenção e portal do prestador, inteligência de gestão, segurança/LGPD e administração.
+
+## Versão Android (testes com a equipe)
+
+O projeto Android foi gerado com Capacitor em `android/`. Para gerar o APK de testes:
+
+1. Com a API rodando na rede local, descubra o IP do PC (`ipconfig`) e ajuste `VITE_API_BASE` no script `build:mobile` em `package.json` (hoje `http://192.168.0.104:3001`).
+2. Gere o APK:
+
+```powershell
+$env:JAVA_HOME='C:\Program Files\Eclipse Adoptium\jdk-17.0.21.10002-hotspot'
+$env:ANDROID_HOME='C:\Users\user\AppData\Local\Android\Sdk'
+$env:Path = "$env:JAVA_HOME\bin;$env:ANDROID_HOME\cmdline-tools\latest\bin;$env:Path"
+npm run build:mobile
+cd android
+.\gradlew assembleDebug
+```
+
+3. O APK pronto para distribuição está em **`CondoGestor-debug.apk`** (cópia de `android/app/build/outputs/apk/debug/app-debug.apk`, ~4,5 MB). Compartilhe com a equipe; os aparelhos precisam estar na **mesma rede Wi‑Fi** do PC e usar a chave `CondoGestor-2026-MC` no primeiro acesso. É necessário liberar a porta 3001 no Firewall do Windows para redes privadas.
+4. **Fora da rede local (nuvem):** o repositório inclui `render.yaml`. No Render, crie um *Blueprint* apontando para o repositório: ele sobe **API + frontend no mesmo serviço** (`npm start`), com HTTPS e health check em `/api/health`. O segredo JWT é gerado automaticamente e `DEMO_KEY` já vem configurado. Depois, com a URL pública, recompile o APK:
+   ```powershell
+   set VITE_API_BASE=https://SEU-SERVICO.onrender.com&& npm run build&& npx cap sync android
+   cd android&& .\gradlew.bat assembleDebug
+   ```
+   e distribua o novo `app-debug.apk`. O SQLite do plano gratuito é efêmero (os dados voltam ao seed ao reiniciar) — suficiente para testes; para produção, use banco gerenciado.
+5. Abrir a porta 3001 diretamente na internet não é recomendado (sem TLS e com risco de exposição).
+6. iOS não pode ser compilado no Windows; o projeto iOS pode ser gerado depois em um Mac com `npx cap add ios`.
+
+## Qualidade
+
+- `npm run build` passa com TypeScript estrito no frontend e no servidor.
+- Lighthouse: **100/100/100** em Acessibilidade, Boas Práticas e SEO na tela de login, nos dashboards e nas rotas dos cinco perfis.
+
+## Próximos passos
+
+1. Suporte real a múltiplos condomínios com isolamento por `condo_id` (o esquema já prepara a coluna).
+2. Upload real de fotos e assinaturas digitais.
+3. Notificações push e relatórios PDF/Excel.
+4. Empacotamento nativo Android/iOS via Capacitor.
+5. IA para resumo de relatórios e classificação de ocorrências.

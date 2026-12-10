@@ -1,0 +1,53 @@
+# Nota de retomada — CondoGestor
+
+**Estado atual (10/12/2026):** aplicação full-stack implementada e validada, incluindo 2FA e chave de acesso. **Processos encerrados a pedido do usuário para desligamento do PC** (servidor, API e túneis parados).
+
+**Chave de acesso:** `CondoGestor-2026-MC` · **Senhas dos perfis:** `123456` (e-mails no README).
+
+**Túnel público:** a rede atual bloqueia o Cloudflare Tunnel (handshake TLS em 7844 expira) e também o localtunnel. O acesso pela internet está indisponível até a rede mudar ou ser configurado um túnel nomeado/proxy. O acesso local (`http://localhost:5173` e `http://<ip-da-rede>:5173`) funciona normalmente.
+
+## Executar
+
+```powershell
+cd "C:\Users\user\Documents\Projeto Padrão\condogestor"
+$env:Path = [System.Environment]::GetEnvironmentVariable('Path','Machine') + ';' + [System.Environment]::GetEnvironmentVariable('Path','User')
+& 'C:\Program Files\nodejs\npm.cmd' run dev
+```
+
+`npm run dev` sobe API (3001) e frontend (5173) juntos via `concurrently`. Acesse http://localhost:5173.
+
+Para subir com a chave de acesso e o JWT de produção (necessário para o túnel público):
+
+```powershell
+$env:DEMO_KEY='CondoGestor-2026-MC'
+$env:JWT_SECRET='cg-prod-8f3a91c7d6e24b0f9a5c7e2d'
+& 'C:\Program Files\nodejs\npm.cmd' run dev
+```
+
+Depois, em outro terminal, o túnel:
+
+```powershell
+& 'C:\Users\user\AppData\Local\Temp\opencode\cloudflared.exe' tunnel --no-autoupdate --url http://localhost:5173
+```
+
+Logins: senha **123456**; e-mails no `README.md`.
+
+## O que foi feito nesta retomada
+
+1. **Auditoria de qualidade:** Lighthouse 100/100/100 em login, dashboards e todas as rotas dos cinco perfis. Corrigidos nomes de botões, contraste, hierarquia de headings, `<main>`, `robots.txt` e fundo dos cards.
+2. **Backend real:** `server/index.ts` com Express + `node:sqlite` + JWT + bcrypt, banco criado em `data/condogestor.db`, seed automático a partir de `src/data.ts`.
+3. **API REST:** health, login, me, state, CRUD por coleção e auditoria, com middleware de permissões por perfil/coleção.
+4. **Frontend ligado à API:** `src/store.tsx` reescrito com chamadas HTTP, restauração de sessão por token, mutations otimistas e fila offline com replay automático. `Login.tsx` agora envia e-mail/senha reais.
+5. **Validação:** build com TS estrito passando; login via API, persistência de sessão após reload, criação de ocorrência via UI gravada no banco, bloqueio 403 para ação sem permissão e sincronização offline testados com sucesso.
+6. **Segurança reforçada (09/12):** validação de convite QR movida para o servidor (`POST /api/invites/validate`), rate limit de login e de validação (429), revogação de sessão no logout (`jti`), backup diário do SQLite em `data/backups/` e cabeçalhos de segurança. Testes: convite esgotado na 2ª tentativa, 6ª tentativa de login com senha errada retornou 429, token pós-logout retornou 401.
+7. **2FA (09/12):** TOTP com `otpauth`, setup/enable/disable por usuário, login em duas etapas com token temporário, tela de configuração em "Segurança e auditoria" e etapa de código na tela de login. Testes: ciclo completo pela API e pelo navegador; contas de demonstração voltaram sem 2FA.
+8. **Tentativa de publicação:** chave de acesso (`DEMO_KEY`) e host liberado no Vite funcionaram, mas a rede atual bloqueia os túneis (Cloudflare/localtunnel). Documentado no README.
+9. **Anexos reais (10/12):** fotos em ocorrências/ordens de serviço e assinatura desenhada em encomendas passaram de simulação para arquivos reais, salvos como data URL na coleção `attachments` do SQLite com validação de tipo/tamanho no servidor. Testes: upload e exclusão via API e presença do seletor de arquivos na UI.
+10. **Android/Capacitor (10/12):** projeto Android gerado em `android/`, build com `VITE_API_BASE=http://192.168.0.104:3001`, `usesCleartextTraffic`, exceção de caminho não-ASCII no `gradle.properties`. JDK 21 + Android SDK 34 instalados. **APK de testes gerado: `CondoGestor-debug.apk` (~4,5 MB)**. Funciona na mesma Wi-Fi; para uso fora da rede é preciso publicar a API em HTTPS e recompilar com outra `VITE_API_BASE`.
+11. **Preparação para nuvem (10/12):** `server/index.ts` agora serve o `dist` estático (API + frontend na mesma origem), script `npm start` usa `tsx` em dependencies, `render.yaml` com blueprint (JWT_SECRET gerado, DEMO_KEY, health check `/api/health` liberado da chave). Teste local do serviço único em 3002: HTML, health, config e login OK. Falta o usuário criar o repositório/Blueprint no Render e recompilar o APK com a URL HTTPS. Instruções no README.
+
+## Pendências / próximos passos
+
+- Isolamento real entre condomínios (a coluna `condo_id` já existe; hoje só o condomínio `c-1` está semeado).
+- Upload de fotos/assinaturas, push, PDF/Excel, empacotamento Capacitor e IA (evoluções descritas no documento original).
+- Antes de produção: trocar `JWT_SECRET`, revisar permissões finas por campo e usar banco/backup gerenciados.

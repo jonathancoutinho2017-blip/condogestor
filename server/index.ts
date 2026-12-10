@@ -1,0 +1,454 @@
+import cors from 'cors';
+import express, { type NextFunction, type Request, type Response } from 'express';
+import bcrypt from 'bcryptjs';
+import jwt from 'jsonwebtoken';
+import * as OTPAuth from 'otpauth';
+import { DatabaseSync } from 'node:sqlite';
+import fs from 'node:fs';
+import path from 'node:path';
+import { accounts, condo, seed } from '../src/data';
+import type { Invite, Movement, Role } from '../src/types';
+import { nowTime, todayISO } from '../src/utils';
+
+const PORT = Number(process.env.PORT || 3001);
+const SECRET = process.env.JWT_SECRET || 'condogestor-desenvolvimento-troque-em-producao';
+const DEMO_KEY = process.env.DEMO_KEY || '';
+const DATA_DIR = path.join(process.cwd(), 'data');
+fs.mkdirSync(DATA_DIR, { recursive: true });
+const db = new DatabaseSync(path.join(DATA_DIR, 'condogestor.db'));
+
+db.exec(`
+  CREATE TABLE IF NOT EXISTS users (
+    id TEXT PRIMARY KEY,
+    email TEXT UNIQUE NOT NULL,
+    name TEXT NOT NULL,
+    role TEXT NOT NULL,
+    kind TEXT,
+    unit TEXT,
+    block TEXT,
+    condo_id TEXT NOT NULL,
+    password_hash TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS records (
+    collection TEXT NOT NULL,
+    id TEXT NOT NULL,
+    condo_id TEXT NOT NULL,
+    data TEXT NOT NULL,
+    PRIMARY KEY (collection, id)
+  );
+  CREATE TABLE IF NOT EXISTS audit (
+    id TEXT PRIMARY KEY,
+    condo_id TEXT NOT NULL,
+    user_name TEXT NOT NULL,
+    role TEXT NOT NULL,
+    action TEXT NOT NULL,
+    detail TEXT,
+    date TEXT NOT NULL,
+    time TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS sessions (
+    jti TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    created TEXT NOT NULL,
+    revoked INTEGER NOT NULL DEFAULT 0
+  );
+  CREATE INDEX IF NOT EXISTS idx_records_condo ON records(condo_id, collection);
+`);
+
+// Migração simples para bancos criados antes do 2FA.
+const colunasUsuario = (db.prepare('PRAGMA table_info(users)').all() as { name: string }[]).map((c) => c.name);
+if (!colunasUsuario.includes('two_factor_secret')) db.exec('ALTER TABLE users ADD COLUMN two_factor_secret TEXT');
+if (!colunasUsuario.includes('two_factor_enabled')) db.exec('ALTER TABLE users ADD COLUMN two_factor_enabled INTEGER NOT NULL DEFAULT 0');
+
+const COLLECTIONS = Object.keys(seed).filter((k) => k !== 'session' && k !== 'audit' && k !== 'queue') as (keyof typeof seed)[];
+const countRecords = db.prepare('SELECT COUNT(*) AS n FROM records').get() as { n: number };
+
+if (countRecords.n === 0) {
+  const insert = db.prepare('INSERT INTO records (collection, id, condo_id, data) VALUES (?, ?, ?, ?)');
+  for (const collection of COLLECTIONS) {
+    const items = seed[collection] as { id: string }[];
+    for (const item of items) insert.run(collection, item.id, condo.id, JSON.stringify(item));
+  }
+  const insertUser = db.prepare(`INSERT OR REPLACE INTO users
+    (id, email, name, role, kind, unit, block, condo_id, password_hash)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+  for (const a of accounts) {
+    insertUser.run(a.userId, a.email, a.name, a.role, a.kind ?? null, a.unit ?? null, a.block ?? null, a.condoId, bcrypt.hashSync(a.senha, 10));
+  }
+  const insertAudit = db.prepare('INSERT INTO audit (id, condo_id, user_name, role, action, detail, date, time) VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
+  for (const a of seed.audit) {
+    insertAudit.run(a.id, condo.id, a.usuario, a.papel, a.acao, a.detalhe ?? null, a.data, a.hora);
+  }
+  console.log(`Banco inicializado: ${COLLECTIONS.length} coleções, ${accounts.length} usuários.`);
+}
+
+/** Cópia de segurança diária do banco, mantendo os 7 backups mais recentes. */
+function backupDatabase() {
+  try {
+    const dir = path.join(DATA_DIR, 'backups');
+    fs.mkdirSync(dir, { recursive: true });
+    const dest = path.join(dir, `condogestor-${new Date().toISOString().slice(0, 10)}.db`);
+    fs.copyFileSync(path.join(DATA_DIR, 'condogestor.db'), dest);
+    const antigos = fs.readdirSync(dir).filter((f) => f.endsWith('.db')).sort().reverse().slice(7);
+    for (const f of antigos) fs.unlinkSync(path.join(dir, f));
+    console.log(`Backup do banco criado: ${path.basename(dest)}`);
+  } catch (e) {
+    console.error('Falha no backup do banco:', e);
+  }
+}
+backupDatabase();
+setInterval(backupDatabase, 24 * 60 * 60 * 1000).unref();
+
+type AuthedRequest = Request & {
+  user?: { id: string; name: string; role: Role; kind?: string; unit?: string; block?: string; condoId: string };
+  jti?: string;
+};
+
+const rateAttempts = new Map<string, { count: number; reset: number }>();
+function rateLimit(key: string, max: number, windowMs: number) {
+  const t = Date.now();
+  const atual = rateAttempts.get(key);
+  if (!atual || t > atual.reset) {
+    rateAttempts.set(key, { count: 1, reset: t + windowMs });
+    return true;
+  }
+  if (atual.count >= max) return false;
+  atual.count += 1;
+  return true;
+}
+const clientIp = (req: Request) => String(req.ip || req.headers['x-forwarded-for'] || 'desconhecido').split(',')[0].trim();
+
+const app = express();
+app.use(cors());
+app.use(express.json({ limit: '8mb' }));
+app.use((_req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  next();
+});
+
+app.get('/api/config', (_req, res) => res.json({ demoRequired: !!DEMO_KEY }));
+app.get('/api/verify-key', (req, res) => {
+  if (!DEMO_KEY) return res.json({ ok: true });
+  if (req.header('x-demo-key') !== DEMO_KEY) return res.status(401).json({ error: 'Chave de acesso inválida.' });
+  res.json({ ok: true });
+});
+app.use('/api', (req, res, next) => {
+  if (!DEMO_KEY || req.path === '/config' || req.path === '/verify-key' || req.path === '/health') return next();
+  if (req.header('x-demo-key') !== DEMO_KEY) return res.status(401).json({ error: 'Chave de acesso inválida.' });
+  next();
+});
+
+const now = () => {
+  const d = new Date();
+  return { date: d.toISOString().slice(0, 10), time: d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }) };
+};
+
+function auth(req: AuthedRequest, res: Response, next: NextFunction) {
+  const header = req.headers.authorization || '';
+  const token = header.startsWith('Bearer ') ? header.slice(7) : '';
+  if (!token) return res.status(401).json({ error: 'Não autenticado.' });
+  try {
+    const payload = jwt.verify(token, SECRET) as { sub: string; jti?: string; purpose?: string };
+    if (payload.purpose === '2fa') return res.status(401).json({ error: 'Confirme o código de verificação.' });
+    if (payload.jti) {
+      const session = db.prepare('SELECT revoked FROM sessions WHERE jti = ?').get(payload.jti) as { revoked: number } | undefined;
+      if (!session || session.revoked) return res.status(401).json({ error: 'Sessão encerrada. Entre novamente.' });
+      req.jti = payload.jti;
+    }
+    const row = db.prepare('SELECT * FROM users WHERE id = ?').get(payload.sub) as Record<string, string> | undefined;
+    if (!row) return res.status(401).json({ error: 'Usuário não encontrado.' });
+    req.user = {
+      id: row.id, name: row.name, role: row.role as Role,
+      kind: row.kind || undefined, unit: row.unit || undefined,
+      block: row.block || undefined, condoId: row.condo_id,
+    };
+    next();
+  } catch {
+    return res.status(401).json({ error: 'Sessão inválida ou expirada.' });
+  }
+}
+
+const MANAGERS: Role[] = ['sindico', 'admin'];
+const perms: Record<string, { create: Role[]; update: Role[]; remove: Role[] }> = {
+  notices: { create: MANAGERS, update: [...MANAGERS, 'morador'], remove: MANAGERS },
+  messages: { create: ['sindico', 'morador', 'porteiro', 'admin'], update: ['sindico', 'morador', 'porteiro', 'admin'], remove: MANAGERS },
+  polls: { create: MANAGERS, update: [...MANAGERS, 'morador'], remove: MANAGERS },
+  occurrences: { create: ['sindico', 'morador', 'porteiro', 'admin'], update: MANAGERS, remove: MANAGERS },
+  reservations: { create: [...MANAGERS, 'morador'], update: [...MANAGERS, 'morador'], remove: MANAGERS },
+  invites: { create: [...MANAGERS, 'morador', 'porteiro'], update: [...MANAGERS, 'morador', 'porteiro'], remove: MANAGERS },
+  packages: { create: [...MANAGERS, 'porteiro'], update: [...MANAGERS, 'porteiro'], remove: MANAGERS },
+  movements: { create: [...MANAGERS, 'porteiro'], update: MANAGERS, remove: MANAGERS },
+  emergencies: { create: [...MANAGERS, 'morador', 'porteiro'], update: [...MANAGERS, 'porteiro'], remove: MANAGERS },
+  vehicles: { create: [...MANAGERS, 'morador', 'porteiro'], update: MANAGERS, remove: MANAGERS },
+  residents: { create: MANAGERS, update: MANAGERS, remove: MANAGERS },
+  units: { create: MANAGERS, update: MANAGERS, remove: MANAGERS },
+  employees: { create: MANAGERS, update: MANAGERS, remove: MANAGERS },
+  docs: { create: MANAGERS, update: MANAGERS, remove: MANAGERS },
+  expenses: { create: MANAGERS, update: MANAGERS, remove: MANAGERS },
+  maintenances: { create: MANAGERS, update: [...MANAGERS, 'prestador'], remove: MANAGERS },
+  assemblies: { create: MANAGERS, update: [...MANAGERS, 'morador'], remove: MANAGERS },
+  attachments: { create: ['sindico', 'morador', 'porteiro', 'prestador', 'admin'], update: MANAGERS, remove: [...MANAGERS, 'morador', 'porteiro'] },
+};
+
+function can(collection: string, user: NonNullable<AuthedRequest['user']>, action: 'create' | 'update' | 'remove', existing?: Record<string, unknown>, patch?: Record<string, unknown>) {
+  const rule = perms[collection];
+  if (!rule || !rule[action].includes(user.role)) return false;
+  if (action === 'update' && user.role === 'morador') {
+    if (collection === 'notices') return !!patch && Array.isArray(patch.lidaPor) && (patch.lidaPor as string[]).every((u) => u === user.id);
+    if (collection === 'polls') return !!patch && !!patch.votos && Object.keys(patch.votos as object).every((k) => k === user.id);
+    if (collection === 'reservations') return patch?.status === 'cancelada' && existing?.solicitante === user.name;
+    if (collection === 'invites') return patch?.status === 'cancelado' && existing?.autor === user.name;
+    if (collection === 'assemblies') return 'confirmados' in (patch ?? {});
+  }
+  if (action === 'update' && user.role === 'prestador' && collection === 'maintenances') {
+    return existing?.prestador != null;
+  }
+  return true;
+}
+
+function addAudit(user: { name: string; role: Role; condoId: string }, action: string, detail?: string) {
+  const { date, time } = now();
+  db.prepare('INSERT INTO audit (id, condo_id, user_name, role, action, detail, date, time) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+    .run(`${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, user.condoId, user.name, user.role, action, detail ?? null, date, time);
+}
+
+app.get('/api/health', (_req, res) => res.json({ ok: true, service: 'condogestor-api' }));
+
+app.post('/api/auth/login', (req, res) => {
+  const { email, password } = req.body as { email?: string; password?: string };
+  if (!email || !password) return res.status(400).json({ error: 'Informe e-mail e senha.' });
+  const identificador = email.trim().toLowerCase();
+  if (!rateLimit(`login:${clientIp(req)}:${identificador}`, 5, 15 * 60 * 1000)) {
+    return res.status(429).json({ error: 'Muitas tentativas de login. Tente novamente em 15 minutos.' });
+  }
+  const row = db.prepare('SELECT * FROM users WHERE email = ?').get(identificador) as Record<string, string> | undefined;
+  if (!row || !bcrypt.compareSync(password, row.password_hash)) {
+    return res.status(401).json({ error: 'E-mail ou senha incorretos.' });
+  }
+  if (Number(row.two_factor_enabled) === 1) {
+    const tempToken = jwt.sign({ sub: row.id, purpose: '2fa' }, SECRET, { expiresIn: '5m' });
+    return res.json({ twoFactorRequired: true, tempToken });
+  }
+  const session = {
+    userId: row.id, role: row.role, name: row.name,
+    ...(row.kind ? { kind: row.kind as 'proprietario' | 'inquilino' } : {}),
+    ...(row.unit ? { unit: row.unit } : {}),
+    ...(row.block ? { block: row.block } : {}),
+    condoId: row.condo_id,
+  };
+  const jti = `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+  const token = jwt.sign({ sub: row.id, role: row.role, jti }, SECRET, { expiresIn: '12h' });
+  db.prepare('INSERT INTO sessions (jti, user_id, created, revoked) VALUES (?, ?, ?, 0)').run(jti, row.id, new Date().toISOString());
+  addAudit({ name: row.name, role: row.role as Role, condoId: row.condo_id }, 'Entrou no sistema', row.email);
+  res.json({ token, session });
+});
+
+app.post('/api/auth/logout', auth, (req: AuthedRequest, res) => {
+  if (req.jti) db.prepare('UPDATE sessions SET revoked = 1 WHERE jti = ?').run(req.jti);
+  addAudit(req.user!, 'Encerrou sessão');
+  res.json({ ok: true });
+});
+
+app.post('/api/auth/2fa/verify', (req, res) => {
+  const { tempToken, code } = req.body as { tempToken?: string; code?: string };
+  if (!tempToken || !code) return res.status(400).json({ error: 'Informe o código de verificação.' });
+  try {
+    const payload = jwt.verify(tempToken, SECRET) as { sub: string; purpose?: string };
+    if (payload.purpose !== '2fa') return res.status(401).json({ error: 'Solicitação inválida.' });
+    const row = db.prepare('SELECT * FROM users WHERE id = ?').get(payload.sub) as Record<string, string> | undefined;
+    if (!row || !row.two_factor_secret) return res.status(400).json({ error: 'Verificação em duas etapas não configurada.' });
+    const totp = new OTPAuth.TOTP({ secret: OTPAuth.Secret.fromBase32(row.two_factor_secret), digits: 6, period: 30 });
+    if (totp.validate({ token: String(code).trim(), window: 1 }) === null) {
+      return res.status(401).json({ error: 'Código inválido ou expirado.' });
+    }
+    const jti = `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+    const token = jwt.sign({ sub: row.id, role: row.role, jti }, SECRET, { expiresIn: '12h' });
+    db.prepare('INSERT INTO sessions (jti, user_id, created, revoked) VALUES (?, ?, ?, 0)').run(jti, row.id, new Date().toISOString());
+    const session = {
+      userId: row.id, role: row.role, name: row.name,
+      ...(row.kind ? { kind: row.kind as 'proprietario' | 'inquilino' } : {}),
+      ...(row.unit ? { unit: row.unit } : {}),
+      ...(row.block ? { block: row.block } : {}),
+      condoId: row.condo_id,
+    };
+    addAudit({ name: row.name, role: row.role as Role, condoId: row.condo_id }, 'Confirmou verificação em duas etapas');
+    res.json({ token, session });
+  } catch {
+    res.status(401).json({ error: 'Sessão de verificação expirada. Entre novamente.' });
+  }
+});
+
+app.post('/api/me/2fa/setup', auth, (req: AuthedRequest, res) => {
+  const secret = new OTPAuth.Secret({ size: 20 });
+  db.prepare('UPDATE users SET two_factor_secret = ?, two_factor_enabled = 0 WHERE id = ?').run(secret.base32, req.user!.id);
+  const totp = new OTPAuth.TOTP({ issuer: 'CondoGestor', label: req.user!.name, algorithm: 'SHA1', digits: 6, period: 30, secret });
+  res.json({ secret: secret.base32, uri: totp.toString(), enabled: false });
+});
+
+const validarCodigo2FA = (req: AuthedRequest, code: string) => {
+  const row = db.prepare('SELECT two_factor_secret FROM users WHERE id = ?').get(req.user!.id) as { two_factor_secret: string | null } | undefined;
+  if (!row?.two_factor_secret) return false;
+  const totp = new OTPAuth.TOTP({ secret: OTPAuth.Secret.fromBase32(row.two_factor_secret), digits: 6, period: 30 });
+  return totp.validate({ token: code.trim(), window: 1 }) !== null;
+};
+
+app.post('/api/me/2fa/enable', auth, (req: AuthedRequest, res) => {
+  const code = String(req.body?.code ?? '');
+  if (!validarCodigo2FA(req, code)) return res.status(401).json({ error: 'Código inválido ou expirado.' });
+  db.prepare('UPDATE users SET two_factor_enabled = 1 WHERE id = ?').run(req.user!.id);
+  addAudit(req.user!, 'Ativou verificação em duas etapas');
+  res.json({ ok: true, enabled: true });
+});
+
+app.post('/api/me/2fa/disable', auth, (req: AuthedRequest, res) => {
+  const code = String(req.body?.code ?? '');
+  if (!validarCodigo2FA(req, code)) return res.status(401).json({ error: 'Código inválido ou expirado.' });
+  db.prepare('UPDATE users SET two_factor_secret = NULL, two_factor_enabled = 0 WHERE id = ?').run(req.user!.id);
+  addAudit(req.user!, 'Desativou verificação em duas etapas');
+  res.json({ ok: true, enabled: false });
+});
+
+/** Validação de convite feita no servidor: token, validade, usos e limite de tentativas. */
+app.post('/api/invites/validate', auth, (req: AuthedRequest, res) => {
+  const user = req.user!;
+  if (!['sindico', 'porteiro', 'admin'].includes(user.role)) {
+    return res.status(403).json({ error: 'Seu perfil não pode validar entradas na portaria.' });
+  }
+  const digitado = String(req.body?.token ?? '').trim().toUpperCase();
+  if (!digitado) return res.status(400).json({ error: 'Digite ou cole o token do convite.' });
+  if (!rateLimit(`qr-ip:${clientIp(req)}`, 12, 15 * 60 * 1000)) {
+    return res.status(429).json({ error: 'Muitas tentativas de validação. Aguarde 15 minutos.' });
+  }
+  const linhas = db.prepare("SELECT data FROM records WHERE condo_id = ? AND collection = 'invites'").all(user.condoId) as { data: string }[];
+  const convite = linhas.map((l) => JSON.parse(l.data) as Invite).find((c) => c.token.toUpperCase() === digitado);
+  const falha = (mensagem: string, detalhe: string, status = 400) => {
+    addAudit(user, 'Falha ao validar convite QR Code', detalhe);
+    return res.status(status).json({ error: mensagem });
+  };
+  if (!convite) return falha('Convite não encontrado. Confira o token digitado.', `Token ${digitado} não encontrado`, 404);
+  if (!rateLimit(`qr-token:${digitado}`, 5, 15 * 60 * 1000)) {
+    return res.status(429).json({ error: 'Muitas tentativas para este convite. Aguarde 15 minutos.' });
+  }
+  if (convite.status === 'cancelado') return falha('Convite cancelado. Entrada não autorizada.', `${convite.token} · cancelado`);
+  if (convite.validoAte < todayISO()) return falha('Convite expirado. Entrada não autorizada.', `${convite.token} · válido até ${convite.validoAte}`);
+  if (convite.status === 'usado' || convite.usos >= convite.maxUsos) {
+    return falha('Convite esgotado. Limite de usos atingido.', `${convite.token} · ${convite.usos}/${convite.maxUsos} usos`);
+  }
+
+  const novosUsos = convite.usos + 1;
+  const atualizado: Invite = { ...convite, usos: novosUsos, status: novosUsos >= convite.maxUsos ? 'usado' : 'ativo' };
+  db.prepare('UPDATE records SET data = ? WHERE condo_id = ? AND collection = ? AND id = ?')
+    .run(JSON.stringify(atualizado), user.condoId, 'invites', convite.id);
+  const movimento: Movement = {
+    id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+    tipo: 'entrada', nome: convite.nome, unidade: convite.unidade, via: 'QR Code',
+    horario: nowTime(), data: todayISO(),
+  };
+  db.prepare('INSERT OR REPLACE INTO records (collection, id, condo_id, data) VALUES (?, ?, ?, ?)')
+    .run('movements', movimento.id, user.condoId, JSON.stringify(movimento));
+  addAudit(user, 'Validou convite QR Code', `${convite.token.slice(0, 8)}… · ${convite.unidade} · uso ${novosUsos}/${convite.maxUsos}`);
+  res.json({ invite: atualizado, movement: movimento });
+});
+
+app.get('/api/me', auth, (req: AuthedRequest, res) => {
+  const u = req.user!;
+  res.json({
+    session: {
+      userId: u.id, role: u.role, name: u.name,
+      ...(u.kind ? { kind: u.kind as 'proprietario' | 'inquilino' } : {}),
+      ...(u.unit ? { unit: u.unit } : {}),
+      ...(u.block ? { block: u.block } : {}),
+      condoId: u.condoId,
+    },
+    twoFactorEnabled: ((db.prepare('SELECT two_factor_enabled FROM users WHERE id = ?').get(u.id) as { two_factor_enabled: number } | undefined)?.two_factor_enabled ?? 0) === 1,
+  });
+});
+
+app.get('/api/state', auth, (req: AuthedRequest, res) => {
+  const user = req.user!;
+  const result: Record<string, unknown> = { session: user };
+  for (const collection of COLLECTIONS) {
+    const rows = db.prepare('SELECT data FROM records WHERE condo_id = ? AND collection = ?').all(user.condoId, collection) as { data: string }[];
+    result[collection] = rows.map((r) => JSON.parse(r.data));
+  }
+  const auditRows = db.prepare('SELECT * FROM audit WHERE condo_id = ? ORDER BY date DESC, time DESC LIMIT 200').all(user.condoId) as Record<string, string>[];
+  result.audit = MANAGERS.includes(user.role)
+    ? auditRows.map((a) => ({ id: a.id, acao: a.action, usuario: a.user_name, papel: a.role, detalhe: a.detail ?? undefined, data: a.date, hora: a.time }))
+    : [];
+  result.queue = [];
+  res.json(result);
+});
+
+app.post('/api/audit', auth, (req: AuthedRequest, res) => {
+  const { acao, detalhe } = req.body as { acao?: string; detalhe?: string };
+  if (!acao) return res.status(400).json({ error: 'Ação obrigatória.' });
+  addAudit(req.user!, acao, detalhe);
+  res.status(201).json({ ok: true });
+});
+
+app.post('/api/:collection', auth, (req: AuthedRequest, res) => {
+  const collection = String(req.params.collection);
+  if (!COLLECTIONS.includes(collection as keyof typeof seed) || !can(collection, req.user!, 'create')) {
+    return res.status(403).json({ error: 'Você não tem permissão para criar neste módulo.' });
+  }
+  const item = req.body as { id?: string };
+  if (!item || !item.id) return res.status(400).json({ error: 'Registro inválido.' });
+  if (collection === 'attachments') {
+    const anexo = item as unknown as { mime?: string; dataUrl?: string };
+    if (!anexo.mime?.startsWith('image/') || !anexo.dataUrl?.startsWith('data:image/')) {
+      return res.status(400).json({ error: 'Anexo inválido. Envie uma imagem.' });
+    }
+    if (anexo.dataUrl.length > 5 * 1024 * 1024) {
+      return res.status(413).json({ error: 'Imagem muito grande. Limite de 5 MB.' });
+    }
+  }
+  db.prepare('INSERT OR REPLACE INTO records (collection, id, condo_id, data) VALUES (?, ?, ?, ?)')
+    .run(collection, item.id, req.user!.condoId, JSON.stringify(item));
+  addAudit(req.user!, `Incluiu registro em ${collection}`, item.id);
+  res.status(201).json(item);
+});
+
+app.patch('/api/:collection/:id', auth, (req: AuthedRequest, res) => {
+  const collection = String(req.params.collection);
+  const id = String(req.params.id);
+  const row = db.prepare('SELECT data FROM records WHERE condo_id = ? AND collection = ? AND id = ?').get(req.user!.condoId, collection, id) as { data: string } | undefined;
+  if (!row) return res.status(404).json({ error: 'Registro não encontrado.' });
+  const existing = JSON.parse(row.data) as Record<string, unknown>;
+  const patch = req.body as Record<string, unknown>;
+  if (!can(collection, req.user!, 'update', existing, patch)) {
+    return res.status(403).json({ error: 'Você não tem permissão para alterar este registro.' });
+  }
+  const updated = { ...existing, ...patch, id };
+  db.prepare('UPDATE records SET data = ? WHERE condo_id = ? AND collection = ? AND id = ?')
+    .run(JSON.stringify(updated), req.user!.condoId, collection, id);
+  addAudit(req.user!, `Alterou registro em ${collection}`, id);
+  res.json(updated);
+});
+
+app.delete('/api/:collection/:id', auth, (req: AuthedRequest, res) => {
+  const collection = String(req.params.collection);
+  const id = String(req.params.id);
+  if (!can(collection, req.user!, 'remove')) return res.status(403).json({ error: 'Você não tem permissão para excluir neste módulo.' });
+  db.prepare('DELETE FROM records WHERE condo_id = ? AND collection = ? AND id = ?').run(req.user!.condoId, collection, id);
+  addAudit(req.user!, `Excluiu registro em ${collection}`, id);
+  res.status(204).end();
+});
+
+// Em produção, o próprio Express serve o frontend compilado (mesma origem da API).
+const distDir = path.join(process.cwd(), 'dist');
+if (fs.existsSync(path.join(distDir, 'index.html'))) {
+  app.use(express.static(distDir));
+  app.use((req, res, next) => {
+    if (req.path.startsWith('/api')) return next();
+    res.sendFile(path.join(distDir, 'index.html'));
+  });
+}
+
+app.use((err: Error, _req: Request, res: Response, _next: NextFunction) => {
+  console.error(err);
+  res.status(500).json({ error: 'Erro interno do servidor.' });
+});
+
+app.listen(PORT, () => console.log(`CondoGestor API rodando em http://localhost:${PORT}`));

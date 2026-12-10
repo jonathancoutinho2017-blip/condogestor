@@ -1,0 +1,274 @@
+export type Role = 'sindico' | 'morador' | 'porteiro' | 'prestador' | 'admin';
+export type ResidentKind = 'proprietario' | 'inquilino';
+
+export interface Session {
+  userId: string;
+  role: Role;
+  kind?: ResidentKind;
+  name: string;
+  unit?: string;
+  block?: string;
+  condoId: string;
+}
+
+export interface Notice {
+  id: string;
+  titulo: string;
+  corpo: string;
+  categoria: 'Aviso' | 'Convocação' | 'Manutenção' | 'Segurança';
+  autor: string;
+  data: string;
+  destinos: string[];
+  lidaPor: string[];
+  fixado?: boolean;
+}
+
+export interface ChatMessage {
+  id: string;
+  de: string;
+  para: string;
+  texto: string;
+  data: string;
+  hora: string;
+  grupo?: string;
+  lida: boolean;
+  anexo?: string;
+}
+
+export interface PollOption { id: string; texto: string; }
+export interface Poll {
+  id: string;
+  titulo: string;
+  descricao: string;
+  opcoes: PollOption[];
+  encerramento: string;
+  status: 'aberta' | 'encerrada';
+  votos: Record<string, string>;
+  tipo: 'enquete' | 'votacao';
+  elegiveis: Role[];
+}
+
+export interface Occurrence {
+  id: string;
+  titulo: string;
+  descricao: string;
+  local: string;
+  categoria: string;
+  status: 'aberta' | 'em_andamento' | 'resolvida';
+  prioridade: 'baixa' | 'media' | 'alta';
+  autor: string;
+  unidade: string;
+  data: string;
+  fotos: number;
+  resposta?: string;
+}
+
+export interface Reservation {
+  id: string;
+  area: string;
+  data: string;
+  inicio: string;
+  fim: string;
+  status: 'confirmada' | 'pendente' | 'cancelada';
+  solicitante: string;
+  unidade: string;
+  convidados: number;
+}
+
+export interface Invite {
+  id: string;
+  token: string;
+  tipo: 'Visitante' | 'Prestador' | 'Evento';
+  nome: string;
+  unidade: string;
+  autor: string;
+  criadoEm: string;
+  validoAte: string;
+  usos: number;
+  maxUsos: number;
+  status: 'ativo' | 'usado' | 'cancelado';
+}
+
+export interface Package {
+  id: string;
+  descricao: string;
+  unidade: string;
+  destinatario: string;
+  recebidoEm: string;
+  retiradoEm?: string;
+  status: 'aguardando' | 'retirado';
+  entreguePor?: string;
+}
+
+export interface Movement {
+  id: string;
+  tipo: 'entrada' | 'saída';
+  nome: string;
+  unidade?: string;
+  placa?: string;
+  via: 'QR Code' | 'Manual' | 'Placa';
+  horario: string;
+  data: string;
+}
+
+export interface Emergency {
+  id: string;
+  unidade: string;
+  autor: string;
+  data: string;
+  hora: string;
+  tipo: string;
+  status: 'ativa' | 'encerrada';
+  descricao?: string;
+}
+
+export interface Resident {
+  id: string;
+  nome: string;
+  tipo: ResidentKind | 'dependente';
+  unidade: string;
+  bloco: string;
+  email: string;
+  telefone: string;
+  ativo: boolean;
+}
+
+export interface Unit {
+  id: string;
+  bloco: string;
+  andar: number;
+  numero: string;
+  proprietario: string;
+  inquilino?: string;
+  vagas: number;
+}
+
+export interface Vehicle {
+  id: string;
+  placa: string;
+  modelo: string;
+  cor: string;
+  unidade: string;
+  tipo: 'Morador' | 'Visitante';
+  vaga?: string;
+}
+
+export interface Employee {
+  id: string;
+  nome: string;
+  funcao: string;
+  escala: string;
+  status: 'Ativo' | 'Férias' | 'Afastado';
+  telefone: string;
+}
+
+export interface Doc {
+  id: string;
+  nome: string;
+  categoria: string;
+  versao: string;
+  atualizado: string;
+  tamanho: string;
+  acesso: Role[];
+}
+
+export interface Expense {
+  id: string;
+  descricao: string;
+  categoria: string;
+  valor: number;
+  data: string;
+  status: 'pago' | 'pendente';
+}
+
+export interface Maintenance {
+  id: string;
+  titulo: string;
+  local: string;
+  prestador: string;
+  status: 'aberta' | 'em_andamento' | 'concluida';
+  abertaEm: string;
+  previsao: string;
+  descricao: string;
+  fotos: number;
+}
+
+export interface AssemblyProposal {
+  id: string;
+  titulo: string;
+  aFavor: number;
+  contra: number;
+  abstencao: number;
+}
+
+export interface Assembly {
+  id: string;
+  titulo: string;
+  data: string;
+  hora: string;
+  local: string;
+  status: 'agendada' | 'realizada';
+  pauta: string[];
+  confirmados: number;
+  totalUnidades: number;
+  proposicoes: AssemblyProposal[];
+  ata?: string;
+}
+
+export interface AuditEntry {
+  id: string;
+  acao: string;
+  usuario: string;
+  papel: Role;
+  data: string;
+  hora: string;
+  detalhe?: string;
+}
+
+export interface Attachment {
+  id: string;
+  entidade: string;
+  registroId: string;
+  nome: string;
+  mime: string;
+  dataUrl: string;
+  criadoEm: string;
+}
+
+export interface QueueItem {
+  id: string;
+  acao: string;
+  entidade: string;
+  criadoEm: string;
+  method?: 'POST' | 'PATCH' | 'DELETE';
+  collection?: string;
+  recordId?: string;
+  payload?: unknown;
+}
+
+export interface AppState {
+  session: Session | null;
+  notices: Notice[];
+  messages: ChatMessage[];
+  polls: Poll[];
+  occurrences: Occurrence[];
+  reservations: Reservation[];
+  invites: Invite[];
+  packages: Package[];
+  movements: Movement[];
+  emergencies: Emergency[];
+  residents: Resident[];
+  units: Unit[];
+  vehicles: Vehicle[];
+  employees: Employee[];
+  docs: Doc[];
+  expenses: Expense[];
+  maintenances: Maintenance[];
+  assemblies: Assembly[];
+  attachments: Attachment[];
+  audit: AuditEntry[];
+  queue: QueueItem[];
+}
+
+export type ListKey = Exclude<keyof AppState, 'session' | 'audit' | 'queue'>;
+export type Item<K extends ListKey> = AppState[K][number];

@@ -1,0 +1,13 @@
+{
+  "name": "CondoGestor",
+  "short_name": "CondoGestor",
+  "description": "Gestão condominial conectada",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0f1b3d",
+  "theme_color": "#0f1b3d",
+  "lang": "pt-BR",
+  "icons": [
+    { "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }
+  ]
+}
