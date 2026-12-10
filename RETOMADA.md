@@ -1,6 +1,10 @@
 # Nota de retomada — CondoGestor
 
-**Estado atual (10/12/2026):** aplicação full-stack implementada e validada, incluindo 2FA e chave de acesso. **Processos encerrados a pedido do usuário para desligamento do PC** (servidor, API e túneis parados).
+**Estado atual (10/12/2026):** aplicação full-stack implementada e validada, incluindo 2FA, anexos e APK Android. **Processos encerrados a pedido do usuário para desligamento do PC** (servidor, API e túneis parados). Repositório GitHub limpo no commit `8e38f3e`.
+
+**Deploy Render concluído:** `https://condogestor-50gm.onrender.com/` está no ar. Causa das falhas anteriores: `NODE_ENV=production` fazia o `npm ci` ignorar dependências de build. Corrigido com `NPM_CONFIG_PRODUCTION=false` + Node 22.16 no `render.yaml`. APK recompilado com a URL pública e validado: chave → login → dashboard, sem erros.
+
+**Estado do código:** commits até `769ed83`; fazer commit final com o APK atualizado e documentação.
 
 **Chave de acesso:** `CondoGestor-2026-MC` · **Senhas dos perfis:** `123456` (e-mails no README).
 

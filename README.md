@@ -12,7 +12,13 @@ npm run build    # checagem de tipos + build de produção
 
 Acesse **http://localhost:5173**.
 
-### Acesso pela internet (túnel temporário)
+### Acesso público (Render)
+
+**URL:** `https://condogestor-50gm.onrender.com/` · **Chave:** `CondoGestor-2026-MC` · senhas dos perfis: `123456`.
+
+O deploy usa `render.yaml` com Node 22.16 e `NPM_CONFIG_PRODUCTION=false` (necessário para instalar `vite`/`typescript` durante o build). O serviço é gratuito e dorme com inatividade: o primeiro acesso pode levar ~1 minuto.
+
+### Acesso local (desenvolvimento)
 
 Foi iniciado um túnel rápido do Cloudflare apontando para o frontend:
 
@@ -89,12 +95,14 @@ cd android
 ```
 
 3. O APK pronto para distribuição está em **`CondoGestor-debug.apk`** (cópia de `android/app/build/outputs/apk/debug/app-debug.apk`, ~4,5 MB). Compartilhe com a equipe; os aparelhos precisam estar na **mesma rede Wi‑Fi** do PC e usar a chave `CondoGestor-2026-MC` no primeiro acesso. É necessário liberar a porta 3001 no Firewall do Windows para redes privadas.
-4. **Fora da rede local (nuvem):** o repositório inclui `render.yaml`. No Render, crie um *Blueprint* apontando para o repositório: ele sobe **API + frontend no mesmo serviço** (`npm start`), com HTTPS e health check em `/api/health`. O segredo JWT é gerado automaticamente e `DEMO_KEY` já vem configurado. Depois, com a URL pública, recompile o APK:
+4. **Versão em nuvem (atual):** o repositório inclui `render.yaml` e o serviço já está em `https://condogestor-50gm.onrender.com/`. O APK **`CondoGestor-debug.apk`** foi recompilado com `VITE_API_BASE=https://condogestor-50gm.onrender.com` e funciona em **qualquer rede**, sem depender do PC. Para gerar novamente:
    ```powershell
-   set VITE_API_BASE=https://SEU-SERVICO.onrender.com&& npm run build&& npx cap sync android
-   cd android&& .\gradlew.bat assembleDebug
+   $env:VITE_API_BASE='https://condogestor-50gm.onrender.com'
+   npm run build
+   npx cap sync android
+   cd android; .\gradlew.bat assembleDebug
    ```
-   e distribua o novo `app-debug.apk`. O SQLite do plano gratuito é efêmero (os dados voltam ao seed ao reiniciar) — suficiente para testes; para produção, use banco gerenciado.
+   O SQLite do plano gratuito é efêmero (dados voltam ao seed ao reiniciar) — suficiente para testes; para produção, use banco gerenciado.
 5. Abrir a porta 3001 diretamente na internet não é recomendado (sem TLS e com risco de exposição).
 6. iOS não pode ser compilado no Windows; o projeto iOS pode ser gerado depois em um Mac com `npx cap add ios`.
 
