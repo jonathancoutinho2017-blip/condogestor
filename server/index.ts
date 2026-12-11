@@ -344,6 +344,7 @@ app.post('/api/invites/validate', auth, (req: AuthedRequest, res) => {
   const movimento: Movement = {
     id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
     tipo: 'entrada', nome: convite.nome, unidade: convite.unidade, via: 'QR Code',
+    ...(convite.entradaTipo !== 'pe' && convite.placa ? { placa: convite.placa } : {}),
     horario: nowTime(), data: todayISO(),
   };
   db.prepare('INSERT OR REPLACE INTO records (collection, id, condo_id, data) VALUES (?, ?, ?, ?)')

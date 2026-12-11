@@ -50,6 +50,8 @@ function GerarConviteModal({
   const [unidade, setUnidade] = useState('');
   const [dias, setDias] = useState(2);
   const [maxUsos, setMaxUsos] = useState(1);
+  const [entradaTipo, setEntradaTipo] = useState<'carro' | 'moto' | 'pe'>('carro');
+  const [placa, setPlaca] = useState('');
   const unidades = state.units.map((u) => `${u.bloco}-${u.numero}`);
   const podeGerar = can(session?.role, 'sindico', 'morador', 'porteiro', 'admin');
 
@@ -66,6 +68,10 @@ function GerarConviteModal({
       notify('Selecione a unidade de destino.', 'error');
       return;
     }
+    if (entradaTipo !== 'pe' && !placa.trim()) {
+      notify('Informe a placa do veículo ou selecione "A pé".', 'error');
+      return;
+    }
 
     const convite: Invite = {
       id: uid(),
@@ -79,14 +85,18 @@ function GerarConviteModal({
       usos: 0,
       maxUsos: Math.max(1, maxUsos),
       status: 'ativo',
+      entradaTipo,
+      ...(entradaTipo !== 'pe' ? { placa: placa.trim().toUpperCase() } : {}),
     };
     add('invites', convite);
-    log('Gerou convite QR Code', `${tipo} · ${convite.nome} · ${unidade} · token ${convite.token.slice(0, 8)}…`);
+    log('Gerou convite QR Code', `${tipo} · ${convite.nome} · ${unidade} · ${entradaTipo === 'pe' ? 'a pé' : `${entradaTipo} ${convite.placa}`} · token ${convite.token.slice(0, 8)}…`);
     notify(`Convite gerado para ${convite.nome}. Token: ${convite.token}`);
     setNome('');
     setUnidade('');
     setDias(2);
     setMaxUsos(1);
+    setEntradaTipo('carro');
+    setPlaca('');
     onClose();
   };
 
@@ -120,6 +130,18 @@ function GerarConviteModal({
         <Field label="Nome" className="sm:col-span-2" hint="Nome do visitante, prestador ou identificador do evento.">
           <input className={inputClass} value={nome} onChange={(e) => setNome(e.target.value)} placeholder="Ex.: Família Souza" />
         </Field>
+        <Field label="Tipo de entrada">
+          <select className={inputClass} value={entradaTipo} onChange={(e) => { setEntradaTipo(e.target.value as 'carro' | 'moto' | 'pe'); setPlaca(''); }}>
+            <option value="carro">Carro</option>
+            <option value="moto">Moto</option>
+            <option value="pe">A pé (sem veículo)</option>
+          </select>
+        </Field>
+        {entradaTipo !== 'pe' && (
+          <Field label={entradaTipo === 'carro' ? 'Placa do carro' : 'Placa da moto'} hint="Informe a placa que será apresentada na portaria.">
+            <input className={`${inputClass} uppercase`} value={placa} onChange={(e) => setPlaca(e.target.value.toUpperCase())} placeholder="Ex.: ABC-1D23" maxLength={10} />
+          </Field>
+        )}
         <Field label="Validade (dias)">
           <input type="number" min={1} max={30} className={inputClass} value={dias} onChange={(e) => setDias(Number(e.target.value) || 1)} />
         </Field>
@@ -503,6 +525,7 @@ export function ConvitesPage() {
                     <span className="font-mono text-[11px]">{convite.token}</span>
                     {' · '}{convite.unidade}{' · '}Até {fmtShort(convite.validoAte)}
                     {' · '}Usos {convite.usos}/{convite.maxUsos}
+                    {' · '}{convite.entradaTipo === 'pe' ? 'A pé' : `${convite.entradaTipo === 'moto' ? 'Moto' : 'Carro'} ${convite.placa ?? ''}`}
                   </>
                 }
                 right={
@@ -537,6 +560,7 @@ export function ConvitesPage() {
               <div><p className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">Unidade</p><p className="font-semibold text-slate-800">{detalhe.unidade}</p></div>
               <div><p className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">Validade</p><p className="font-semibold text-slate-800">Até {fmtDate(detalhe.validoAte)}</p></div>
               <div><p className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">Usos</p><p className="font-semibold text-slate-800">{detalhe.usos} de {detalhe.maxUsos}</p></div>
+              <div><p className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">Entrada</p><p className="font-semibold text-slate-800">{detalhe.entradaTipo === 'pe' ? 'A pé' : `${detalhe.entradaTipo === 'moto' ? 'Moto' : 'Carro'} · ${detalhe.placa ?? '—'}`}</p></div>
             </div>
             <Button variant="secondary" icon={<Copy size={15} />} onClick={() => copiar(detalhe.token)}>Copiar token</Button>
           </div>

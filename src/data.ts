@@ -61,9 +61,9 @@ export const seed: AppState = {
     { id: 'r6', area: 'Churrasqueira', data: addDays(T, -4), inicio: '12:00', fim: '17:00', status: 'cancelada', solicitante: 'Carlos Oliveira', unidade: 'A-203', convidados: 10 },
   ],
   invites: [
-    { id: 'i1', token: 'K7M2P9WQ4TZB8HXA', tipo: 'Visitante', nome: 'Família Souza', unidade: 'A-203', autor: 'Carlos Oliveira', criadoEm: T, validoAte: addDays(T, 2), usos: 0, maxUsos: 1, status: 'ativo' },
-    { id: 'i2', token: 'R3N8L5VJ2KDM6TPY', tipo: 'Prestador', nome: 'Elétrica Luz · Ricardo', unidade: 'A-101', autor: 'Mariana Costa', criadoEm: T, validoAte: addDays(T, 1), usos: 1, maxUsos: 3, status: 'ativo' },
-    { id: 'i3', token: 'B9T4H6QS8WZC1FXL', tipo: 'Evento', nome: 'Aniversário · Salão', unidade: 'C-401', autor: 'Roberto Lima', criadoEm: addDays(T, -1), validoAte: addDays(T, 8), usos: 4, maxUsos: 20, status: 'ativo' },
+    { id: 'i1', token: 'K7M2P9WQ4TZB8HXA', tipo: 'Visitante', nome: 'Família Souza', unidade: 'A-203', autor: 'Carlos Oliveira', criadoEm: T, validoAte: addDays(T, 2), usos: 0, maxUsos: 1, status: 'ativo', entradaTipo: 'carro', placa: 'HFP-2C18' },
+    { id: 'i2', token: 'R3N8L5VJ2KDM6TPY', tipo: 'Prestador', nome: 'Elétrica Luz · Ricardo', unidade: 'A-101', autor: 'Mariana Costa', criadoEm: T, validoAte: addDays(T, 1), usos: 1, maxUsos: 3, status: 'ativo', entradaTipo: 'moto', placa: 'TRC-5W80' },
+    { id: 'i3', token: 'B9T4H6QS8WZC1FXL', tipo: 'Evento', nome: 'Aniversário · Salão', unidade: 'C-401', autor: 'Roberto Lima', criadoEm: addDays(T, -1), validoAte: addDays(T, 8), usos: 4, maxUsos: 20, status: 'ativo', entradaTipo: 'pe' },
     { id: 'i4', token: 'V2C7X4MK9PJR5DQY', tipo: 'Visitante', nome: 'Dra. Helena', unidade: 'A-203', autor: 'Juliana Alves', criadoEm: addDays(T, -2), validoAte: addDays(T, -1), usos: 1, maxUsos: 1, status: 'usado' },
     { id: 'i5', token: 'Z5F1D8GJ3QWN7ACT', tipo: 'Visitante', nome: 'Pedro Almeida', unidade: 'B-102', autor: 'Ana Paula', criadoEm: addDays(T, -1), validoAte: addDays(T, 1), usos: 0, maxUsos: 1, status: 'cancelado' },
   ],

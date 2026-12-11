@@ -87,6 +87,8 @@ export interface Invite {
   usos: number;
   maxUsos: number;
   status: 'ativo' | 'usado' | 'cancelado';
+  entradaTipo?: 'carro' | 'moto' | 'pe';
+  placa?: string;
 }
 
 export interface Package {
