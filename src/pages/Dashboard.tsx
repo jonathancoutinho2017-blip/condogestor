@@ -123,10 +123,10 @@ export function DashboardPage() {
           <div className="grid gap-4 lg:grid-cols-3">
             <Card className="p-4 lg:col-span-2">
               <SectionTitle title="Resumo financeiro" action={<button onClick={() => navigate('financeiro')} className="text-xs font-semibold text-brand-600 hover:underline">Ver detalhes</button>} />
-              <div className="mb-4 grid grid-cols-3 gap-3">
-                <div className="rounded-xl bg-emerald-50 p-3"><p className="text-[11px] text-emerald-700">Receitas</p><p className="text-lg font-extrabold text-emerald-800">{fmtBRL(revenue)}</p></div>
-                <div className="rounded-xl bg-rose-50 p-3"><p className="text-[11px] text-rose-700">Despesas</p><p className="text-lg font-extrabold text-rose-800">{fmtBRL(expenses)}</p></div>
-                <div className="rounded-xl bg-blue-50 p-3"><p className="text-[11px] text-blue-700">Saldo</p><p className="text-lg font-extrabold text-blue-800">{fmtBRL(revenue - expenses)}</p></div>
+              <div className="mb-4 grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <div className="rounded-xl bg-emerald-50 p-3"><p className="text-[11px] text-emerald-700">Receitas</p><p className="text-base font-extrabold text-emerald-800 sm:text-lg">{fmtBRL(revenue)}</p></div>
+                <div className="rounded-xl bg-rose-50 p-3"><p className="text-[11px] text-rose-700">Despesas</p><p className="text-base font-extrabold text-rose-800 sm:text-lg">{fmtBRL(expenses)}</p></div>
+                <div className="rounded-xl bg-blue-50 p-3"><p className="text-[11px] text-blue-700">Saldo</p><p className="text-base font-extrabold text-blue-800 sm:text-lg">{fmtBRL(revenue - expenses)}</p></div>
               </div>
               <BarChart height={120} data={['Pessoal', 'Utilidades', 'Serviços', 'Manutenção', 'Admin.'].map((c) => ({ label: c, value: Math.round(state.expenses.filter((e) => e.categoria === c).reduce((s, e) => s + e.valor, 0)) }))} />
             </Card>

@@ -155,7 +155,7 @@ export function FinanceiroPage() {
 
           <Card className="p-4">
             <SectionTitle title="Prestação de contas resumida" action={<Badge tone="blue">{fmtDate(todayISO())}</Badge>} />
-            <div className="grid grid-cols-3 gap-2 text-center">
+            <div className="grid grid-cols-1 gap-2 text-center sm:grid-cols-3">
               <div className="rounded-xl bg-emerald-50 p-3"><p className="text-[10px] font-semibold uppercase text-emerald-700">Receitas</p><p className="mt-1 text-sm font-bold text-emerald-800">{fmtBRL(receitas)}</p></div>
               <div className="rounded-xl bg-rose-50 p-3"><p className="text-[10px] font-semibold uppercase text-rose-700">Despesas</p><p className="mt-1 text-sm font-bold text-rose-800">{fmtBRL(totalDespesas)}</p></div>
               <div className="rounded-xl bg-blue-50 p-3"><p className="text-[10px] font-semibold uppercase text-blue-700">Saldo</p><p className="mt-1 text-sm font-bold text-blue-800">{fmtBRL(saldo)}</p></div>
