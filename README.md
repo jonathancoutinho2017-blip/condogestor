@@ -76,7 +76,7 @@ Para produção, defina `JWT_SECRET`, `DEMO_KEY` e `PORT` por variáveis de ambi
 
 ## Módulos implementados
 
-Comunicação (avisos por bloco, chat, enquetes, ocorrências), reservas com controle de conflito, portaria com convites QR e token aleatório, encomendas com assinatura simulada, veículos, emergências, moradores/unidades/funcionários, documentos com acesso por perfil, assembleias com quórum e atas, financeiro, manutenção e portal do prestador, inteligência de gestão, segurança/LGPD e administração.
+Comunicação (avisos por bloco, chat, enquetes, ocorrências), reservas com controle de conflito, portaria com convites QR e token aleatório — agora com **tipo de entrada (carro, moto ou a pé) e placa do veículo** —, encomendas com assinatura digital, veículos, emergências, moradores/unidades/funcionários, documentos com acesso por perfil, assembleias com quórum e atas, financeiro, manutenção e portal do prestador, inteligência de gestão, segurança/LGPD e administração.
 
 ## Versão Android (testes com a equipe)
 
