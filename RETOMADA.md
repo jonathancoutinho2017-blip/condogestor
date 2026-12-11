@@ -4,7 +4,7 @@
 
 **Deploy Render concluído:** `https://condogestor-50gm.onrender.com/` está no ar. Causa das falhas anteriores: `NODE_ENV=production` fazia o `npm ci` ignorar dependências de build. Corrigido com `NPM_CONFIG_PRODUCTION=false` + Node 22.16 no `render.yaml`. APK recompilado com a URL pública e validado: chave → login → dashboard, sem erros.
 
-**Estado do código:** cobrança por reservas implementada: configuração `settings/config` com `cobrancaReservas` e valores por área, ligador/desligador e editor de valores em Administração, valores e status de pagamento nos cartões de reserva e botão "Registrar pagamento" para morador/síndico/admin. Corrigido também o acesso do morador ao pagamento e a criação automática da configuração em bancos antigos. APK recompilado e deploy no Render validados. Relatório ABNT em `Relatorio_Desenvolvimento_CondoGestor_ABNT.docx`.
+**Estado do código:** cobrança por reservas implementada: configuração `settings/config` com `cobrancaReservas` e valores por área, ligador/desligador e editor de valores em Administração, valores e status de pagamento nos cartões de reserva e botão "Registrar pagamento" para morador/síndico/admin. Corrigido o acesso do morador ao pagamento e, no deploy, um seed parcial que deixava o banco do Render sem usuários (cada coleção e a tabela de usuários agora são semeadas independentemente). Login público voltou a funcionar e o fluxo de cobrança foi validado na API pública. Relatório ABNT em `Relatorio_Desenvolvimento_CondoGestor_ABNT.docx`.
 
 **Chave de acesso:** `CondoGestor-2026-MC` · **Senhas dos perfis:** `123456` (e-mails no README).
 
