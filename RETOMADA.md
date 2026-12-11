@@ -4,7 +4,7 @@
 
 **Deploy Render concluído:** `https://condogestor-50gm.onrender.com/` está no ar. Causa das falhas anteriores: `NODE_ENV=production` fazia o `npm ci` ignorar dependências de build. Corrigido com `NPM_CONFIG_PRODUCTION=false` + Node 22.16 no `render.yaml`. APK recompilado com a URL pública e validado: chave → login → dashboard, sem erros.
 
-**Estado do código:** commits até `769ed83`; fazer commit final com o APK atualizado e documentação.
+**Estado do código:** commit `28b34f6` — corrigida sobreposição dos valores financeiros no celular (grid de 3 colunas fixo trocado por `grid-cols-1 sm:grid-cols-3` no dashboard do síndico e na prestação de contas do morador). APK recompilado e deploy automático no Render validado (classe `grid-cols-1 sm:grid-cols-3` presente no bundle público). Relatório ABNT em `Relatorio_Desenvolvimento_CondoGestor_ABNT.docx`.
 
 **Chave de acesso:** `CondoGestor-2026-MC` · **Senhas dos perfis:** `123456` (e-mails no README).
 
