@@ -62,31 +62,34 @@ if (!colunasUsuario.includes('two_factor_enabled')) db.exec('ALTER TABLE users A
 
 const COLLECTIONS = Object.keys(seed).filter((k) => k !== 'session' && k !== 'audit' && k !== 'queue') as (keyof typeof seed)[];
 
-// Garante a configuração padrão mesmo em bancos criados antes da cobrança por reservas.
-const totalSettings = (db.prepare("SELECT COUNT(*) AS n FROM records WHERE collection = 'settings'").get() as { n: number }).n;
-if (totalSettings === 0) {
-  const insereSetting = db.prepare('INSERT OR REPLACE INTO records (collection, id, condo_id, data) VALUES (?, ?, ?, ?)');
-  for (const s of seed.settings) insereSetting.run('settings', s.id, condo.id, JSON.stringify(s));
+// Cada coleção é semeada apenas se estiver vazia, permitindo recuperar bancos parciais.
+const insertRecord = db.prepare('INSERT OR REPLACE INTO records (collection, id, condo_id, data) VALUES (?, ?, ?, ?)');
+for (const collection of COLLECTIONS) {
+  const total = (db.prepare('SELECT COUNT(*) AS n FROM records WHERE collection = ?').get(collection) as { n: number }).n;
+  if (total > 0) continue;
+  const items = seed[collection] as { id: string }[];
+  for (const item of items) insertRecord.run(collection, item.id, condo.id, JSON.stringify(item));
 }
-const countRecords = db.prepare('SELECT COUNT(*) AS n FROM records').get() as { n: number };
+console.log(`Coleções verificadas: ${COLLECTIONS.length}.`);
 
-if (countRecords.n === 0) {
-  const insert = db.prepare('INSERT INTO records (collection, id, condo_id, data) VALUES (?, ?, ?, ?)');
-  for (const collection of COLLECTIONS) {
-    const items = seed[collection] as { id: string }[];
-    for (const item of items) insert.run(collection, item.id, condo.id, JSON.stringify(item));
-  }
+// Usuários e auditoria são semeados de forma independente para recuperar bancos parciais.
+const countUsers = (db.prepare('SELECT COUNT(*) AS n FROM users').get() as { n: number }).n;
+if (countUsers === 0) {
   const insertUser = db.prepare(`INSERT OR REPLACE INTO users
     (id, email, name, role, kind, unit, block, condo_id, password_hash)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`);
   for (const a of accounts) {
     insertUser.run(a.userId, a.email, a.name, a.role, a.kind ?? null, a.unit ?? null, a.block ?? null, a.condoId, bcrypt.hashSync(a.senha, 10));
   }
+  console.log(`Usuários criados: ${accounts.length}.`);
+}
+
+const countAudit = (db.prepare('SELECT COUNT(*) AS n FROM audit').get() as { n: number }).n;
+if (countAudit === 0) {
   const insertAudit = db.prepare('INSERT INTO audit (id, condo_id, user_name, role, action, detail, date, time) VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
   for (const a of seed.audit) {
     insertAudit.run(a.id, condo.id, a.usuario, a.papel, a.acao, a.detalhe ?? null, a.data, a.hora);
   }
-  console.log(`Banco inicializado: ${COLLECTIONS.length} coleções, ${accounts.length} usuários.`);
 }
 
 /** Cópia de segurança diária do banco, mantendo os 7 backups mais recentes. */
