@@ -176,6 +176,19 @@ export const seed: AppState = {
       { id: 'ap6', titulo: 'Aprovar contas 2024', aFavor: 33, contra: 1, abstencao: 1 },
     ], ata: 'Contas aprovadas sem ressalvas.' },
   ],
+  settings: [
+    {
+      id: 'config',
+      cobrancaReservas: false,
+      valores: {
+        'Salão de Festas': 150,
+        Churrasqueira: 80,
+        Quadra: 60,
+        'Quadra Poliesportiva': 60,
+        'Sala de Reuniões': 40,
+      },
+    },
+  ],
   attachments: [],
   audit: [
     { id: 'a1', acao: 'Publicou comunicado', usuario: 'Mariana Costa', papel: 'sindico', data: T, hora: '08:40', detalhe: 'Limpeza da caixa d’água' },

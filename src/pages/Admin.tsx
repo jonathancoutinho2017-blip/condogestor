@@ -68,7 +68,22 @@ const PLANOS = [
 ];
 
 export function AdminPage() {
-  const { log, notify } = useApp();
+  const { state, log, notify, update } = useApp();
+  const configCobranca = state.settings.find((s) => s.id === 'config');
+  const [cobranca, setCobranca] = useState(configCobranca?.cobrancaReservas ?? false);
+  const [valores, setValores] = useState<Record<string, string>>(
+    Object.fromEntries(Object.entries(configCobranca?.valores ?? {}).map(([k, v]) => [k, String(v)])),
+  );
+  const salvarCobranca = () => {
+    const valoresNumericos: Record<string, number> = {};
+    for (const [area, valor] of Object.entries(valores)) {
+      const n = Number(valor.replace(',', '.'));
+      valoresNumericos[area] = Number.isFinite(n) && n >= 0 ? n : 0;
+    }
+    update('settings', 'config', { cobrancaReservas: cobranca, valores: valoresNumericos });
+    log('Configurou cobrança por reservas', `${cobranca ? 'ativada' : 'desativada'} · ${Object.keys(valoresNumericos).length} áreas`);
+    notify(cobranca ? 'Cobrança por reservas ativada.' : 'Cobrança por reservas desativada.');
+  };
   const [modulos, setModulos] = useState<Record<string, boolean>>({
     'Comunicados e avisos': true,
     'Portaria digital': true,
@@ -109,6 +124,25 @@ export function AdminPage() {
         <StatCard label="Módulos ativos" value={Object.values(modulos).filter(Boolean).length} icon={<LayoutGrid size={18} />} tone="green" />
         <StatCard label="Plano atual" value="Profissional" icon={<CreditCard size={18} />} tone="amber" />
       </div>
+
+      <Card className="p-5">
+        <SectionTitle title="Cobrança por reserva de áreas" action={<Badge tone={cobranca ? 'green' : 'slate'}>{cobranca ? 'Ativada' : 'Desativada'}</Badge>} />
+        <p className="mb-3 text-xs leading-relaxed text-slate-500">Quando ativada, as reservas passam a exibir o valor da área e o status do pagamento. Defina abaixo o valor cobrado por cada espaço comum.</p>
+        <Toggle checked={cobranca} onChange={setCobranca} label="Cobrar pela reserva de áreas" description="Liga ou desliga a cobrança para todos os condomínios." />
+        {cobranca && (
+          <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            {Object.entries(valores).map(([area, valor]) => (
+              <Field key={area} label={area}>
+                <div className="relative">
+                  <span className="absolute left-3 top-1/2 -translate-y-1/2 text-xs text-slate-400">R$</span>
+                  <input className={`${inputClass} pl-9`} value={valor} inputMode="decimal" onChange={(e) => setValores((v) => ({ ...v, [area]: e.target.value.replace(/[^0-9.,]/g, '') }))} />
+                </div>
+              </Field>
+            ))}
+          </div>
+        )}
+        <Button size="sm" className="mt-4" icon={<Save size={14} />} onClick={salvarCobranca}>Salvar configuração de cobrança</Button>
+      </Card>
 
       <div>
         <SectionTitle title="Condomínios" action={<Button size="sm" variant="secondary" icon={<Plus size={14} />} onClick={cadastrarCondominio}>Novo</Button>} />

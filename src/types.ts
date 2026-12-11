@@ -73,6 +73,14 @@ export interface Reservation {
   solicitante: string;
   unidade: string;
   convidados: number;
+  valor?: number;
+  pagamentoStatus?: 'nao_cobrado' | 'pendente' | 'pago';
+}
+
+export interface Setting {
+  id: string;
+  cobrancaReservas: boolean;
+  valores: Record<string, number>;
 }
 
 export interface Invite {
@@ -267,6 +275,7 @@ export interface AppState {
   expenses: Expense[];
   maintenances: Maintenance[];
   assemblies: Assembly[];
+  settings: Setting[];
   attachments: Attachment[];
   audit: AuditEntry[];
   queue: QueueItem[];

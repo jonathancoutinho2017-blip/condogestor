@@ -61,6 +61,13 @@ if (!colunasUsuario.includes('two_factor_secret')) db.exec('ALTER TABLE users AD
 if (!colunasUsuario.includes('two_factor_enabled')) db.exec('ALTER TABLE users ADD COLUMN two_factor_enabled INTEGER NOT NULL DEFAULT 0');
 
 const COLLECTIONS = Object.keys(seed).filter((k) => k !== 'session' && k !== 'audit' && k !== 'queue') as (keyof typeof seed)[];
+
+// Garante a configuração padrão mesmo em bancos criados antes da cobrança por reservas.
+const totalSettings = (db.prepare("SELECT COUNT(*) AS n FROM records WHERE collection = 'settings'").get() as { n: number }).n;
+if (totalSettings === 0) {
+  const insereSetting = db.prepare('INSERT OR REPLACE INTO records (collection, id, condo_id, data) VALUES (?, ?, ?, ?)');
+  for (const s of seed.settings) insereSetting.run('settings', s.id, condo.id, JSON.stringify(s));
+}
 const countRecords = db.prepare('SELECT COUNT(*) AS n FROM records').get() as { n: number };
 
 if (countRecords.n === 0) {
@@ -190,6 +197,7 @@ const perms: Record<string, { create: Role[]; update: Role[]; remove: Role[] }> 
   maintenances: { create: MANAGERS, update: [...MANAGERS, 'prestador'], remove: MANAGERS },
   assemblies: { create: MANAGERS, update: [...MANAGERS, 'morador'], remove: MANAGERS },
   attachments: { create: ['sindico', 'morador', 'porteiro', 'prestador', 'admin'], update: MANAGERS, remove: [...MANAGERS, 'morador', 'porteiro'] },
+  settings: { create: ['admin'], update: ['admin'], remove: ['admin'] },
 };
 
 function can(collection: string, user: NonNullable<AuthedRequest['user']>, action: 'create' | 'update' | 'remove', existing?: Record<string, unknown>, patch?: Record<string, unknown>) {
@@ -198,7 +206,9 @@ function can(collection: string, user: NonNullable<AuthedRequest['user']>, actio
   if (action === 'update' && user.role === 'morador') {
     if (collection === 'notices') return !!patch && Array.isArray(patch.lidaPor) && (patch.lidaPor as string[]).every((u) => u === user.id);
     if (collection === 'polls') return !!patch && !!patch.votos && Object.keys(patch.votos as object).every((k) => k === user.id);
-    if (collection === 'reservations') return patch?.status === 'cancelada' && existing?.solicitante === user.name;
+    if (collection === 'reservations') {
+      return (patch?.status === 'cancelada' || patch?.pagamentoStatus === 'pago') && existing?.solicitante === user.name;
+    }
     if (collection === 'invites') return patch?.status === 'cancelado' && existing?.autor === user.name;
     if (collection === 'assemblies') return 'confirmados' in (patch ?? {});
   }

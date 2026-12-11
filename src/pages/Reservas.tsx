@@ -8,7 +8,7 @@ import {
   Badge, Button, Card, Empty, Field, Modal, PageHeader, SectionTitle, Tabs,
   inputClass, type Tone,
 } from '../ui';
-import { addDays, fmtDate, fmtShort, statusTone, todayISO, uid } from '../utils';
+import { addDays, fmtBRL, fmtDate, fmtShort, statusTone, todayISO, uid } from '../utils';
 
 const AREAS = ['Salão de Festas', 'Churrasqueira', 'Quadra', 'Sala de Reuniões'] as const;
 
@@ -44,6 +44,9 @@ export function ReservasPage() {
 
   const gestor = isManager(session?.role);
   const hoje = todayISO();
+  const configCobranca = state.settings.find((s) => s.id === 'config');
+  const cobrancaAtiva = configCobranca?.cobrancaReservas ?? false;
+  const valorArea = (area: string) => configCobranca?.valores[area] ?? configCobranca?.valores['Quadra Poliesportiva'] ?? 0;
 
   const dias = useMemo(() => Array.from({ length: 7 }, (_, i) => addDays(hoje, i)), [hoje]);
   const porDia = (data: string) => state.reservations.filter((r) => r.data === data && r.status !== 'cancelada').length;
@@ -103,6 +106,8 @@ export function ReservasPage() {
       solicitante: session?.name ?? 'Morador',
       unidade: session?.block && session?.unit ? `${session.block}-${session.unit}` : (session?.unit ?? '—'),
       convidados,
+      valor: cobrancaAtiva ? valorArea(form.area) : 0,
+      pagamentoStatus: cobrancaAtiva ? 'pendente' : 'nao_cobrado',
     };
     add('reservations', item);
     log(gestor ? 'Agendou reserva' : 'Solicitou reserva', `${item.area} · ${fmtDate(item.data)} · ${item.inicio}–${item.fim}`);
@@ -123,6 +128,12 @@ export function ReservasPage() {
     update('reservations', r.id, { status: 'cancelada' });
     log('Cancelou reserva', `${r.area} · ${fmtDate(r.data)} · ${r.solicitante}`);
     notify('Reserva cancelada.');
+  };
+
+  const pagar = (r: Reservation) => {
+    update('reservations', r.id, { pagamentoStatus: 'pago' });
+    log('Confirmou pagamento de reserva', `${r.area} · ${fmtDate(r.data)} · ${fmtBRL(r.valor ?? 0)}`);
+    notify('Pagamento registrado. A reserva está quitada.');
   };
 
   return (
@@ -203,6 +214,15 @@ export function ReservasPage() {
                 <h2 className="text-sm font-bold text-slate-900">{r.area}</h2>
                 <p className="mt-1 text-xs font-semibold text-brand-700">{fmtDate(r.data)}</p>
 
+                {!!r.valor && r.valor > 0 && (
+                  <div className="mt-2 flex items-center justify-between gap-2 rounded-lg bg-slate-50 px-2.5 py-2 text-[11px]">
+                    <span className="text-slate-500">Valor: <strong className="text-slate-800">{fmtBRL(r.valor)}</strong></span>
+                    <Badge tone={r.pagamentoStatus === 'pago' ? 'green' : r.pagamentoStatus === 'pendente' ? 'amber' : 'slate'}>
+                      {r.pagamentoStatus === 'pago' ? 'Pago' : r.pagamentoStatus === 'pendente' ? 'Pagamento pendente' : 'Sem cobrança'}
+                    </Badge>
+                  </div>
+                )}
+
                 <div className="mt-3 space-y-1.5 text-[11px] text-slate-500">
                   <p className="flex items-center gap-1.5"><Clock size={13} className="shrink-0 text-slate-400" /> {r.inicio} às {r.fim}</p>
                   <p className="flex items-center gap-1.5"><Users size={13} className="shrink-0 text-slate-400" /> {r.convidados} convidado(s)</p>
@@ -213,6 +233,9 @@ export function ReservasPage() {
                   <div className="mt-4 flex flex-wrap gap-2 border-t border-slate-100 pt-3">
                     {gestor && r.status === 'pendente' && (
                       <Button size="sm" icon={<Check size={14} />} onClick={() => aprovar(r)}>Aprovar</Button>
+                    )}
+                    {(gestor || minha) && r.pagamentoStatus === 'pendente' && (
+                      <Button size="sm" variant="success" icon={<Check size={14} />} onClick={() => pagar(r)}>Registrar pagamento</Button>
                     )}
                     {podeCancelar && (
                       <Button size="sm" variant="secondary" icon={<X size={14} />} onClick={() => cancelar(r)}>
@@ -265,6 +288,13 @@ export function ReservasPage() {
           <Field label="Número de convidados" hint="Máximo de 100 convidados por reserva.">
             <input type="number" min={1} max={100} value={form.convidados} onChange={(e) => setForm({ ...form, convidados: e.target.value })} className={inputClass} />
           </Field>
+
+          {cobrancaAtiva && (
+            <div className="flex items-center justify-between rounded-xl border border-brand-200 bg-brand-50 px-3.5 py-3 text-xs text-brand-800">
+              <span className="font-semibold">Valor da reserva</span>
+              <strong className="text-base">{fmtBRL(valorArea(form.area))}</strong>
+            </div>
+          )}
 
           {conflito ? (
             <div className="flex gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2.5 text-[11px] leading-relaxed text-rose-700">

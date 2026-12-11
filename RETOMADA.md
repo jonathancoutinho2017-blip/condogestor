@@ -4,7 +4,7 @@
 
 **Deploy Render concluído:** `https://condogestor-50gm.onrender.com/` está no ar. Causa das falhas anteriores: `NODE_ENV=production` fazia o `npm ci` ignorar dependências de build. Corrigido com `NPM_CONFIG_PRODUCTION=false` + Node 22.16 no `render.yaml`. APK recompilado com a URL pública e validado: chave → login → dashboard, sem erros.
 
-**Estado do código:** commit `9fd9de0`. Corrigida a sobreposição dos valores financeiros no celular e adicionados ao gerador de convites os campos **tipo de entrada (carro, moto ou a pé) e placa do veículo**, com validação da placa para carro/moto, exibição na lista/detalhe e registro da placa na movimentação gerada pela validação do QR. Backups do banco passaram a ser ignorados pelo Git. APK recompilado e deploy no Render validados. Relatório ABNT em `Relatorio_Desenvolvimento_CondoGestor_ABNT.docx`.
+**Estado do código:** cobrança por reservas implementada: configuração `settings/config` com `cobrancaReservas` e valores por área, ligador/desligador e editor de valores em Administração, valores e status de pagamento nos cartões de reserva e botão "Registrar pagamento" para morador/síndico/admin. Corrigido também o acesso do morador ao pagamento e a criação automática da configuração em bancos antigos. APK recompilado e deploy no Render validados. Relatório ABNT em `Relatorio_Desenvolvimento_CondoGestor_ABNT.docx`.
 
 **Chave de acesso:** `CondoGestor-2026-MC` · **Senhas dos perfis:** `123456` (e-mails no README).
 
