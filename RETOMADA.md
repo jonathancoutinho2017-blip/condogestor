@@ -51,6 +51,7 @@ Logins: senha **123456**; e-mails no `README.md`.
 11. **Preparação para nuvem (10/12):** `server/index.ts` agora serve o `dist` estático (API + frontend na mesma origem), script `npm start` usa `tsx` em dependencies, `render.yaml` com blueprint (JWT_SECRET gerado, DEMO_KEY, health check `/api/health` liberado da chave). Teste local do serviço único em 3002: HTML, health, config e login OK. Falta o usuário criar o repositório/Blueprint no Render e recompilar o APK com a URL HTTPS. Instruções no README.
 
 12. **Relatórios PDF/Excel (12/12):** `src/exports.ts` com jsPDF + autoTable e SheetJS. Botões em Financeiro (PDF e Excel), Segurança (auditoria PDF) e Reservas (Excel para gestores). Testes no navegador geraram os quatro arquivos sem erro. APK recompilado (~5,1 MB).
+13. **IA gratuita (12/12):** `src/ai.ts` com regras locais — `classificarOcorrencia`, `resumirFinanceiro`, `resumirAuditoria` e `detectarRecorrencias`. Sugestão aplicável no formulário de ocorrências e painel “Análise inteligente (modo gratuito)” em Inteligência de Gestão. Sem custo, sem API externa e sem envio de dados. Testado no navegador: “Vazamento de água na garagem” → Manutenção/Alta (79%). APK recompilado (~5,2 MB). Modelo remoto pago fica para evolução futura.
 
 ## Pendências / próximos passos
 

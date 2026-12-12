@@ -2,8 +2,9 @@ import { useMemo, useState, type FormEvent } from 'react';
 import {
   AlertTriangle, ArrowLeft, Bell, CalendarDays, Check, CheckCheck, Clock, FileText,
   Image as ImageIcon, Info, MapPin, Megaphone, Paperclip, Pin, Plus, Search, Send,
-  ShieldAlert, Users, Vote,
+  ShieldAlert, Sparkles, Users, Vote,
 } from 'lucide-react';
+import { avisoIA, classificarOcorrencia } from '../ai';
 import { useApp } from '../store';
 import type { ChatMessage, Notice, Occurrence, Poll, PollOption, Role } from '../types';
 import {
@@ -637,6 +638,7 @@ export function OcorrenciasPage() {
     prioridade: Occurrence['prioridade']; fotos: number;
   }>({ titulo: '', descricao: '', local: '', categoria: 'Manutenção', prioridade: 'media', fotos: 0 });
 
+  const sugestaoIA = classificarOcorrencia(form.titulo, form.descricao, form.local);
   const gestor = isManager(session?.role);
 
   const lista = state.occurrences
@@ -874,6 +876,22 @@ export function OcorrenciasPage() {
             )}
             <p className="mt-2 text-[11px] text-slate-400">Imagens JPG/PNG de até 4 MB cada, enviadas para o servidor.</p>
           </div>
+
+          {(form.titulo || form.descricao) && sugestaoIA && (
+            <div className="rounded-xl border border-violet-200 bg-violet-50 px-3.5 py-3">
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <p className="flex items-center gap-1.5 text-xs font-bold text-violet-800"><Sparkles size={13} /> Sugestão da análise local</p>
+                  <p className="mt-1 text-[11px] leading-relaxed text-violet-700">
+                    Categoria: <strong>{sugestaoIA.categoria}</strong> · Prioridade: <strong>{sugestaoIA.prioridade === 'alta' ? 'Alta' : sugestaoIA.prioridade === 'media' ? 'Média' : 'Baixa'}</strong> ({Math.round(sugestaoIA.confianca * 100)}% de confiança)
+                  </p>
+                  <p className="mt-0.5 text-[11px] text-violet-700/80">{sugestaoIA.justificativa}</p>
+                </div>
+                <Button type="button" size="sm" variant="secondary" onClick={() => setForm((f) => ({ ...f, categoria: sugestaoIA.categoria, prioridade: sugestaoIA.prioridade }))}>Aplicar</Button>
+              </div>
+              <p className="mt-2 text-[10px] text-violet-700/70">{avisoIA}</p>
+            </div>
+          )}
         </form>
       </Modal>
     </div>

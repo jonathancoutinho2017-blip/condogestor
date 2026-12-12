@@ -3,6 +3,7 @@ import {
   AlertTriangle, BarChart3, CalendarCheck, CheckCircle2, Lightbulb, Package,
   Percent, Sparkles, TrendingUp, Wallet, Wrench,
 } from 'lucide-react';
+import { avisoIA, detectarRecorrencias, resumirAuditoria, resumirFinanceiro } from '../ai';
 import { useNav } from '../nav';
 import { useApp } from '../store';
 import {
@@ -46,6 +47,13 @@ export function InteligenciaPage() {
 
   const receitas = (state.units.length || 48) * TAXA_MEDIA;
   const inadimplencia = Math.round((4 / (state.units.length || 48)) * 1000) / 10;
+
+  const resumoFinanceiroIA = useMemo(
+    () => resumirFinanceiro(state.expenses, receitas, inadimplencia),
+    [state.expenses, receitas, inadimplencia],
+  );
+  const resumoAuditoriaIA = useMemo(() => resumirAuditoria(state.audit), [state.audit]);
+  const recorrenciasIA = useMemo(() => detectarRecorrencias(state.occurrences), [state.occurrences]);
 
   const comparativoDespesas = [21400, 22850, 20100, 23700, 22340, Math.round(totalDespesas)];
   const comparativoReceitas = MESES.map((_, i) => Math.round(receitas * (0.94 + i * 0.012)));
@@ -214,9 +222,46 @@ export function InteligenciaPage() {
         </div>
         <div className="mt-4 flex items-start gap-2 rounded-xl border border-slate-200/80 bg-white/70 p-3">
           <Sparkles size={16} className="mt-0.5 shrink-0 text-brand-500" />
-          <p className="text-[11px] text-slate-500">
-            <strong className="text-slate-700">Evolução futura:</strong> resumo inteligente de relatórios com IA — interpretação automática de ocorrências, contas e assembleias — está previsto para as próximas versões.
-          </p>
+          <p className="text-[11px] text-slate-500">{avisoIA}</p>
+        </div>
+      </Card>
+
+      <Card className="p-5">
+        <div className="mb-4 flex items-center gap-2">
+          <span className="grid h-9 w-9 place-items-center rounded-xl bg-violet-50 text-violet-600"><Sparkles size={18} /></span>
+          <div>
+            <h2 className="text-sm font-bold text-slate-900">Análise inteligente (modo gratuito)</h2>
+            <p className="text-xs text-slate-500">Resumos e detecção de padrões gerados localmente, sem custo e sem envio de dados.</p>
+          </div>
+          <Badge tone="green" className="ml-auto">Ativo</Badge>
+        </div>
+        <div className="grid gap-3 md:grid-cols-2">
+          <div className="rounded-xl border border-slate-200 p-4">
+            <SectionTitle title="Resumo financeiro" />
+            <p className="text-xs leading-relaxed text-slate-600">{resumoFinanceiroIA}</p>
+          </div>
+          <div className="rounded-xl border border-slate-200 p-4">
+            <SectionTitle title="Resumo da auditoria" />
+            <p className="text-xs leading-relaxed text-slate-600">{resumoAuditoriaIA}</p>
+          </div>
+        </div>
+        <div className="mt-3 rounded-xl border border-slate-200 p-4">
+          <SectionTitle title="Problemas recorrentes" action={<Badge tone={recorrenciasIA.length ? 'amber' : 'green'}>{recorrenciasIA.length} padrão(ões)</Badge>} />
+          {recorrenciasIA.length === 0 ? (
+            <p className="text-xs text-slate-500">Nenhum padrão recorrente detectado até agora.</p>
+          ) : (
+            <div className="space-y-2">
+              {recorrenciasIA.map((r) => (
+                <div key={`${r.categoria}-${r.local}`} className="flex flex-wrap items-start justify-between gap-2 rounded-lg bg-slate-50 px-3 py-2.5">
+                  <div>
+                    <p className="text-xs font-bold text-slate-800">{r.categoria} · {r.local}</p>
+                    <p className="mt-0.5 text-[11px] text-slate-500">{r.quantidade} ocorrências entre {fmtShort(r.primeiro)} e {fmtShort(r.ultimo)}</p>
+                  </div>
+                  <p className="text-[11px] text-brand-700">{r.sugestao}</p>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       </Card>
     </div>

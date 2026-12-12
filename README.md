@@ -71,6 +71,7 @@ Senha para todas as contas: **123456**.
 - **Cabeçalhos de segurança:** `X-Content-Type-Options`, `X-Frame-Options` e `Referrer-Policy`.
 - **Anexos reais:** fotos em ocorrências e ordens de serviço, e assinatura digital desenhada na retirada de encomendas, são convertidas em data URL, validadas no servidor (imagem, até 5 MB) e salvas na coleção `attachments` do SQLite.
 - **Relatórios exportáveis:** PDF financeiro e de auditoria (jsPDF + autoTable) e planilhas Excel de despesas e reservas (SheetJS), gerados no navegador para síndico/admin, com registro na auditoria.
+- **IA local (gratuita):** classificação sugerida de ocorrências (categoria, prioridade e confiança), resumo automático de finanças e auditoria e detecção de problemas recorrentes. Tudo roda no navegador, sem API paga, sem envio de dados e com revisão humana obrigatória.
 - **Offline:** o frontend enfileira operações no `localStorage` quando não há conexão e as replaya automaticamente ao voltar (com `POST`/`PATCH`/`DELETE`).
 
 Para produção, defina `JWT_SECRET`, `DEMO_KEY` e `PORT` por variáveis de ambiente. Sem `DEMO_KEY`, a tela de chave não aparece; com ela, todas as rotas `/api` (exceto config/verify/health) exigem o header `x-demo-key`.
@@ -118,4 +119,4 @@ cd android
 2. Upload real de fotos e assinaturas digitais.
 3. Notificações push.
 4. Empacotamento nativo Android/iOS via Capacitor.
-5. IA para resumo de relatórios e classificação de ocorrências.
+5. IA com modelo de linguagem remoto (pago): resumos mais elaborados, chatbot para o síndico e análise de atas — a ser avaliada em evolução futura, com chave apenas no servidor.
