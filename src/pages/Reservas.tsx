@@ -1,6 +1,6 @@
 import { useMemo, useState, type FormEvent } from 'react';
 import {
-  CalendarCheck2, CalendarDays, Check, Clock, Info, Plus, Users, X,
+  CalendarCheck2, CalendarDays, Check, Clock, Download, Info, Plus, Users, X,
 } from 'lucide-react';
 import { useApp } from '../store';
 import type { Reservation, Role } from '../types';
@@ -142,7 +142,10 @@ export function ReservasPage() {
         eyebrow="Comunicação"
         title="Reservas de áreas comuns"
         subtitle="Agende o salão, a churrasqueira, a quadra ou a sala de reuniões."
-        action={<Button icon={<Plus size={17} />} onClick={() => { setForm(formVazio()); setNova(true); }}>Nova reserva</Button>}
+        action={<div className="flex flex-wrap gap-2">
+          {gestor && <Button variant="secondary" icon={<Download size={16} />} onClick={async () => { const { exportarReservasExcel } = await import('../exports'); exportarReservasExcel(state.reservations); log('Exportou planilha de reservas', `${state.reservations.length} reservas`); notify('Planilha de reservas gerada.'); }}>Exportar Excel</Button>}
+          <Button icon={<Plus size={17} />} onClick={() => { setForm(formVazio()); setNova(true); }}>Nova reserva</Button>
+        </div>}
       />
 
       <Card className="mb-5 p-4">

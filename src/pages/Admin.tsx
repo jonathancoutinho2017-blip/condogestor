@@ -275,7 +275,7 @@ export function SegurancaPage() {
         eyebrow="Sistema"
         title="Segurança e auditoria"
         subtitle="Recursos de proteção, histórico de ações e boas práticas dos QR Codes."
-        action={<Button variant="secondary" icon={<Download size={16} />} onClick={() => { log('Exportou relatório de auditoria', `${state.audit.length} registros`); notify('Relatório de auditoria exportado (simulação).', 'info'); }}>Exportar relatório de auditoria</Button>}
+        action={<Button variant="secondary" icon={<Download size={16} />} onClick={async () => { const { exportarAuditoriaPDF } = await import('../exports'); exportarAuditoriaPDF(state.audit); log('Exportou relatório de auditoria em PDF', `${state.audit.length} registros`); notify('Relatório de auditoria em PDF gerado.'); }}>Exportar relatório de auditoria</Button>}
       />
 
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">

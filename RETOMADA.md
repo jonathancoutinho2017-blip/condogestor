@@ -1,6 +1,6 @@
 # Nota de retomada — CondoGestor
 
-**Estado atual (11/12/2026):** aplicação full-stack implementada e validada, incluindo 2FA, anexos, APK Android, convites com tipo de entrada/placa e cobrança por reservas. **Processos encerrados a pedido do usuário para desligamento do PC** (servidor e API parados). Repositório GitHub limpo no commit `104732d`. O ambiente público continua no Render em https://condogestor-50gm.onrender.com/.
+**Estado atual (12/12/2026):** aplicação full-stack implementada e validada, incluindo 2FA, anexos, APK Android, convites com tipo de entrada/placa, cobrança por reservas e exportação de relatórios PDF/Excel. Ambiente religado em 12/12. Repositório GitHub com os commits mais recentes. O ambiente público continua no Render em https://condogestor-50gm.onrender.com/.
 
 **Deploy Render concluído:** `https://condogestor-50gm.onrender.com/` está no ar. Causa das falhas anteriores: `NODE_ENV=production` fazia o `npm ci` ignorar dependências de build. Corrigido com `NPM_CONFIG_PRODUCTION=false` + Node 22.16 no `render.yaml`. APK recompilado com a URL pública e validado: chave → login → dashboard, sem erros.
 
@@ -49,6 +49,8 @@ Logins: senha **123456**; e-mails no `README.md`.
 9. **Anexos reais (10/12):** fotos em ocorrências/ordens de serviço e assinatura desenhada em encomendas passaram de simulação para arquivos reais, salvos como data URL na coleção `attachments` do SQLite com validação de tipo/tamanho no servidor. Testes: upload e exclusão via API e presença do seletor de arquivos na UI.
 10. **Android/Capacitor (10/12):** projeto Android gerado em `android/`, build com `VITE_API_BASE=http://192.168.0.104:3001`, `usesCleartextTraffic`, exceção de caminho não-ASCII no `gradle.properties`. JDK 21 + Android SDK 34 instalados. **APK de testes gerado: `CondoGestor-debug.apk` (~4,5 MB)**. Funciona na mesma Wi-Fi; para uso fora da rede é preciso publicar a API em HTTPS e recompilar com outra `VITE_API_BASE`.
 11. **Preparação para nuvem (10/12):** `server/index.ts` agora serve o `dist` estático (API + frontend na mesma origem), script `npm start` usa `tsx` em dependencies, `render.yaml` com blueprint (JWT_SECRET gerado, DEMO_KEY, health check `/api/health` liberado da chave). Teste local do serviço único em 3002: HTML, health, config e login OK. Falta o usuário criar o repositório/Blueprint no Render e recompilar o APK com a URL HTTPS. Instruções no README.
+
+12. **Relatórios PDF/Excel (12/12):** `src/exports.ts` com jsPDF + autoTable e SheetJS. Botões em Financeiro (PDF e Excel), Segurança (auditoria PDF) e Reservas (Excel para gestores). Testes no navegador geraram os quatro arquivos sem erro. APK recompilado (~5,1 MB).
 
 ## Pendências / próximos passos
 

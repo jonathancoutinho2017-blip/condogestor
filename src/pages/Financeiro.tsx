@@ -86,6 +86,20 @@ export function FinanceiroPage() {
     notify(`Despesa "${e.descricao}" marcada como paga.`);
   };
 
+  const exportarPDF = async () => {
+    const { exportarDespesasPDF } = await import('../exports');
+    exportarDespesasPDF(state.expenses, { receitas, despesas: totalDespesas, saldo, inadimplencia });
+    log('Exportou relatório financeiro em PDF', `${state.expenses.length} lançamentos`);
+    notify('Relatório PDF gerado.');
+  };
+
+  const exportarExcel = async () => {
+    const { exportarDespesasExcel } = await import('../exports');
+    exportarDespesasExcel(state.expenses);
+    log('Exportou planilha de despesas', `${state.expenses.length} lançamentos`);
+    notify('Planilha Excel gerada.');
+  };
+
   const salvar = () => {
     const descricao = form.descricao.trim();
     const valor = Number(form.valor);
@@ -116,7 +130,13 @@ export function FinanceiroPage() {
         eyebrow="Gestão financeira"
         title="Financeiro"
         subtitle="Acompanhe receitas estimadas, despesas, inadimplência e saldo do condomínio."
-        action={canEdit ? <Button icon={<Plus size={16} />} onClick={() => setOpen(true)}>Lançar despesa</Button> : undefined}
+        action={canEdit ? (
+          <div className="flex flex-wrap gap-2">
+            <Button variant="secondary" icon={<Download size={16} />} onClick={exportarPDF}>Relatório PDF</Button>
+            <Button variant="secondary" icon={<Download size={16} />} onClick={exportarExcel}>Excel</Button>
+            <Button icon={<Plus size={16} />} onClick={() => setOpen(true)}>Lançar despesa</Button>
+          </div>
+        ) : undefined}
       />
 
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
