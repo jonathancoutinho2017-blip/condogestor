@@ -62,20 +62,7 @@ if (!colunasUsuario.includes('two_factor_enabled')) db.exec('ALTER TABLE users A
 
 const COLLECTIONS = Object.keys(seed).filter((k) => k !== 'session' && k !== 'audit' && k !== 'queue') as (keyof typeof seed)[];
 
-// Cada coleção de cada condomínio é semeada apenas se estiver vazia.
-const insertRecord = db.prepare('INSERT OR REPLACE INTO records (collection, id, condo_id, data) VALUES (?, ?, ?, ?)');
-const totalPorColecao = db.prepare('SELECT COUNT(*) AS n FROM records WHERE collection = ? AND condo_id = ?');
-for (const condominio of condominios) {
-  for (const collection of COLLECTIONS) {
-    const total = (totalPorColecao.get(collection, condominio.id) as { n: number }).n;
-    if (total > 0) continue;
-    const items = seed[collection] as { id: string }[];
-    for (const item of items) insertRecord.run(collection, item.id, condominio.id, JSON.stringify(item));
-  }
-}
-console.log(`Coleções verificadas para ${condominios.length} condomínios.`);
-
-// Migra a chave primária para permitir o mesmo registro em condomínios diferentes.
+// Migra a chave primária ANTES de semear novos condomínios, para não sobrescrever registros.
 const schemaRecords = (db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'records'").get() as { sql: string } | undefined)?.sql ?? '';
 if (schemaRecords.includes('PRIMARY KEY (collection, id)')) {
   db.exec(`
@@ -94,6 +81,19 @@ if (schemaRecords.includes('PRIMARY KEY (collection, id)')) {
   `);
   console.log('Chave primária de records migrada para (collection, condo_id, id).');
 }
+
+// Cada coleção de cada condomínio é semeada apenas se estiver vazia.
+const insertRecord = db.prepare('INSERT OR REPLACE INTO records (collection, id, condo_id, data) VALUES (?, ?, ?, ?)');
+const totalPorColecao = db.prepare('SELECT COUNT(*) AS n FROM records WHERE collection = ? AND condo_id = ?');
+for (const condominio of condominios) {
+  for (const collection of COLLECTIONS) {
+    const total = (totalPorColecao.get(collection, condominio.id) as { n: number }).n;
+    if (total > 0) continue;
+    const items = seed[collection] as { id: string }[];
+    for (const item of items) insertRecord.run(collection, item.id, condominio.id, JSON.stringify(item));
+  }
+}
+console.log(`Coleções verificadas para ${condominios.length} condomínios.`);
 
 // Usuários e auditoria são semeados de forma independente para recuperar bancos parciais.
 const countUsers = (db.prepare('SELECT COUNT(*) AS n FROM users').get() as { n: number }).n;
