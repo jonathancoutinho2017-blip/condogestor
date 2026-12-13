@@ -3,7 +3,7 @@ import {
   AlertTriangle, Bell, Building2, CheckCircle2, ChevronRight, Info, KeyRound, LogOut, Menu,
   Plus, UserRound, WifiOff, X,
 } from 'lucide-react';
-import { condo } from './data';
+import { condo, condominios } from './data';
 import { bottomNavFor, NAV_ITEMS, useNav } from './nav';
 import { DashboardPage } from './pages/Dashboard';
 import { LoginPage } from './pages/Login';
@@ -21,7 +21,7 @@ import { useApp } from './store';
 import { Avatar, Badge, Button, Field, Modal, inputClass } from './ui';
 
 function Sidebar() {
-  const { session, logout, notify, state, online } = useApp();
+  const { session, logout, notify, state, online, activeCondoId } = useApp();
   const { route, navigate } = useNav();
   const [open, setOpen] = useState(false);
   if (!session) return null;
@@ -39,8 +39,8 @@ function Sidebar() {
         <button onClick={() => setOpen(false)} aria-label="Fechar menu" title="Fechar menu" className="ml-auto rounded-lg p-1.5 text-blue-200 lg:hidden"><X size={18} /></button>
       </div>
       <button onClick={() => go('inicio')} className="mx-3 mb-3 rounded-xl bg-white/5 px-3 py-2.5 text-left ring-1 ring-white/10 transition hover:bg-white/10">
-        <p className="truncate text-xs font-semibold">{condo.nome}</p>
-        <p className="mt-0.5 truncate text-[10px] text-blue-200/60">{condo.unidades} unidades · {condo.blocos} blocos</p>
+        <p className="truncate text-xs font-semibold">{condominios.find((c) => c.id === (session?.role === 'admin' ? activeCondoId ?? 'c-1' : condo.id))?.nome ?? condo.nome}</p>
+        <p className="mt-0.5 truncate text-[10px] text-blue-200/60">{session?.role === 'admin' ? 'Administrador · contexto ativo' : `${condo.unidades} unidades · ${condo.blocos} blocos`}</p>
       </button>
       <nav className="flex-1 overflow-y-auto px-3 pb-4">
         {groups.map((g) => (

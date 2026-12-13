@@ -6,7 +6,7 @@ import * as OTPAuth from 'otpauth';
 import { DatabaseSync } from 'node:sqlite';
 import fs from 'node:fs';
 import path from 'node:path';
-import { accounts, condo, seed } from '../src/data';
+import { accounts, condo, condominios, seed } from '../src/data';
 import type { Invite, Movement, Role } from '../src/types';
 import { nowTime, todayISO } from '../src/utils';
 
@@ -62,15 +62,38 @@ if (!colunasUsuario.includes('two_factor_enabled')) db.exec('ALTER TABLE users A
 
 const COLLECTIONS = Object.keys(seed).filter((k) => k !== 'session' && k !== 'audit' && k !== 'queue') as (keyof typeof seed)[];
 
-// Cada coleção é semeada apenas se estiver vazia, permitindo recuperar bancos parciais.
+// Cada coleção de cada condomínio é semeada apenas se estiver vazia.
 const insertRecord = db.prepare('INSERT OR REPLACE INTO records (collection, id, condo_id, data) VALUES (?, ?, ?, ?)');
-for (const collection of COLLECTIONS) {
-  const total = (db.prepare('SELECT COUNT(*) AS n FROM records WHERE collection = ?').get(collection) as { n: number }).n;
-  if (total > 0) continue;
-  const items = seed[collection] as { id: string }[];
-  for (const item of items) insertRecord.run(collection, item.id, condo.id, JSON.stringify(item));
+const totalPorColecao = db.prepare('SELECT COUNT(*) AS n FROM records WHERE collection = ? AND condo_id = ?');
+for (const condominio of condominios) {
+  for (const collection of COLLECTIONS) {
+    const total = (totalPorColecao.get(collection, condominio.id) as { n: number }).n;
+    if (total > 0) continue;
+    const items = seed[collection] as { id: string }[];
+    for (const item of items) insertRecord.run(collection, item.id, condominio.id, JSON.stringify(item));
+  }
 }
-console.log(`Coleções verificadas: ${COLLECTIONS.length}.`);
+console.log(`Coleções verificadas para ${condominios.length} condomínios.`);
+
+// Migra a chave primária para permitir o mesmo registro em condomínios diferentes.
+const schemaRecords = (db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'records'").get() as { sql: string } | undefined)?.sql ?? '';
+if (schemaRecords.includes('PRIMARY KEY (collection, id)')) {
+  db.exec(`
+    CREATE TABLE records_new (
+      collection TEXT NOT NULL,
+      id TEXT NOT NULL,
+      condo_id TEXT NOT NULL,
+      data TEXT NOT NULL,
+      PRIMARY KEY (collection, condo_id, id)
+    );
+    INSERT OR REPLACE INTO records_new (collection, id, condo_id, data)
+      SELECT collection, id, condo_id, data FROM records;
+    DROP TABLE records;
+    ALTER TABLE records_new RENAME TO records;
+    CREATE INDEX idx_records_condo ON records(condo_id, collection);
+  `);
+  console.log('Chave primária de records migrada para (collection, condo_id, id).');
+}
 
 // Usuários e auditoria são semeados de forma independente para recuperar bancos parciais.
 const countUsers = (db.prepare('SELECT COUNT(*) AS n FROM users').get() as { n: number }).n;
@@ -111,6 +134,7 @@ setInterval(backupDatabase, 24 * 60 * 60 * 1000).unref();
 
 type AuthedRequest = Request & {
   user?: { id: string; name: string; role: Role; kind?: string; unit?: string; block?: string; condoId: string };
+  condoId?: string;
   jti?: string;
 };
 
@@ -174,6 +198,10 @@ function auth(req: AuthedRequest, res: Response, next: NextFunction) {
       kind: row.kind || undefined, unit: row.unit || undefined,
       block: row.block || undefined, condoId: row.condo_id,
     };
+    const cabecalhoCondo = String(req.header('x-condo-id') || '');
+    req.condoId = row.role === 'admin' && condominios.some((c) => c.id === cabecalhoCondo)
+      ? cabecalhoCondo
+      : row.condo_id;
     next();
   } catch {
     return res.status(401).json({ error: 'Sessão inválida ou expirada.' });
@@ -221,10 +249,10 @@ function can(collection: string, user: NonNullable<AuthedRequest['user']>, actio
   return true;
 }
 
-function addAudit(user: { name: string; role: Role; condoId: string }, action: string, detail?: string) {
+function addAudit(user: { name: string; role: Role }, condoId: string, action: string, detail?: string) {
   const { date, time } = now();
   db.prepare('INSERT INTO audit (id, condo_id, user_name, role, action, detail, date, time) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
-    .run(`${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, user.condoId, user.name, user.role, action, detail ?? null, date, time);
+    .run(`${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, condoId, user.name, user.role, action, detail ?? null, date, time);
 }
 
 app.get('/api/health', (_req, res) => res.json({ ok: true, service: 'condogestor-api' }));
@@ -254,13 +282,13 @@ app.post('/api/auth/login', (req, res) => {
   const jti = `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
   const token = jwt.sign({ sub: row.id, role: row.role, jti }, SECRET, { expiresIn: '12h' });
   db.prepare('INSERT INTO sessions (jti, user_id, created, revoked) VALUES (?, ?, ?, 0)').run(jti, row.id, new Date().toISOString());
-  addAudit({ name: row.name, role: row.role as Role, condoId: row.condo_id }, 'Entrou no sistema', row.email);
+  addAudit({ name: row.name, role: row.role as Role }, row.condo_id, 'Entrou no sistema', row.email);
   res.json({ token, session });
 });
 
 app.post('/api/auth/logout', auth, (req: AuthedRequest, res) => {
   if (req.jti) db.prepare('UPDATE sessions SET revoked = 1 WHERE jti = ?').run(req.jti);
-  addAudit(req.user!, 'Encerrou sessão');
+  addAudit(req.user!, req.condoId ?? req.user!.condoId,'Encerrou sessão');
   res.json({ ok: true });
 });
 
@@ -286,7 +314,7 @@ app.post('/api/auth/2fa/verify', (req, res) => {
       ...(row.block ? { block: row.block } : {}),
       condoId: row.condo_id,
     };
-    addAudit({ name: row.name, role: row.role as Role, condoId: row.condo_id }, 'Confirmou verificação em duas etapas');
+    addAudit({ name: row.name, role: row.role as Role }, row.condo_id, 'Confirmou verificação em duas etapas');
     res.json({ token, session });
   } catch {
     res.status(401).json({ error: 'Sessão de verificação expirada. Entre novamente.' });
@@ -311,7 +339,7 @@ app.post('/api/me/2fa/enable', auth, (req: AuthedRequest, res) => {
   const code = String(req.body?.code ?? '');
   if (!validarCodigo2FA(req, code)) return res.status(401).json({ error: 'Código inválido ou expirado.' });
   db.prepare('UPDATE users SET two_factor_enabled = 1 WHERE id = ?').run(req.user!.id);
-  addAudit(req.user!, 'Ativou verificação em duas etapas');
+  addAudit(req.user!, req.condoId ?? req.user!.condoId,'Ativou verificação em duas etapas');
   res.json({ ok: true, enabled: true });
 });
 
@@ -319,7 +347,7 @@ app.post('/api/me/2fa/disable', auth, (req: AuthedRequest, res) => {
   const code = String(req.body?.code ?? '');
   if (!validarCodigo2FA(req, code)) return res.status(401).json({ error: 'Código inválido ou expirado.' });
   db.prepare('UPDATE users SET two_factor_secret = NULL, two_factor_enabled = 0 WHERE id = ?').run(req.user!.id);
-  addAudit(req.user!, 'Desativou verificação em duas etapas');
+  addAudit(req.user!, req.condoId ?? req.user!.condoId,'Desativou verificação em duas etapas');
   res.json({ ok: true, enabled: false });
 });
 
@@ -334,10 +362,10 @@ app.post('/api/invites/validate', auth, (req: AuthedRequest, res) => {
   if (!rateLimit(`qr-ip:${clientIp(req)}`, 12, 15 * 60 * 1000)) {
     return res.status(429).json({ error: 'Muitas tentativas de validação. Aguarde 15 minutos.' });
   }
-  const linhas = db.prepare("SELECT data FROM records WHERE condo_id = ? AND collection = 'invites'").all(user.condoId) as { data: string }[];
+  const linhas = db.prepare("SELECT data FROM records WHERE condo_id = ? AND collection = 'invites'").all(req.condoId ?? user.condoId) as { data: string }[];
   const convite = linhas.map((l) => JSON.parse(l.data) as Invite).find((c) => c.token.toUpperCase() === digitado);
   const falha = (mensagem: string, detalhe: string, status = 400) => {
-    addAudit(user, 'Falha ao validar convite QR Code', detalhe);
+    addAudit(user, req.condoId ?? user.condoId,'Falha ao validar convite QR Code', detalhe);
     return res.status(status).json({ error: mensagem });
   };
   if (!convite) return falha('Convite não encontrado. Confira o token digitado.', `Token ${digitado} não encontrado`, 404);
@@ -353,7 +381,7 @@ app.post('/api/invites/validate', auth, (req: AuthedRequest, res) => {
   const novosUsos = convite.usos + 1;
   const atualizado: Invite = { ...convite, usos: novosUsos, status: novosUsos >= convite.maxUsos ? 'usado' : 'ativo' };
   db.prepare('UPDATE records SET data = ? WHERE condo_id = ? AND collection = ? AND id = ?')
-    .run(JSON.stringify(atualizado), user.condoId, 'invites', convite.id);
+    .run(JSON.stringify(atualizado), req.condoId ?? user.condoId, 'invites', convite.id);
   const movimento: Movement = {
     id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
     tipo: 'entrada', nome: convite.nome, unidade: convite.unidade, via: 'QR Code',
@@ -361,8 +389,8 @@ app.post('/api/invites/validate', auth, (req: AuthedRequest, res) => {
     horario: nowTime(), data: todayISO(),
   };
   db.prepare('INSERT OR REPLACE INTO records (collection, id, condo_id, data) VALUES (?, ?, ?, ?)')
-    .run('movements', movimento.id, user.condoId, JSON.stringify(movimento));
-  addAudit(user, 'Validou convite QR Code', `${convite.token.slice(0, 8)}… · ${convite.unidade} · uso ${novosUsos}/${convite.maxUsos}`);
+    .run('movements', movimento.id, req.condoId ?? user.condoId, JSON.stringify(movimento));
+  addAudit(user, req.condoId ?? user.condoId,'Validou convite QR Code', `${convite.token.slice(0, 8)}… · ${convite.unidade} · uso ${novosUsos}/${convite.maxUsos}`);
   res.json({ invite: atualizado, movement: movimento });
 });
 
@@ -384,10 +412,10 @@ app.get('/api/state', auth, (req: AuthedRequest, res) => {
   const user = req.user!;
   const result: Record<string, unknown> = { session: user };
   for (const collection of COLLECTIONS) {
-    const rows = db.prepare('SELECT data FROM records WHERE condo_id = ? AND collection = ?').all(user.condoId, collection) as { data: string }[];
+    const rows = db.prepare('SELECT data FROM records WHERE condo_id = ? AND collection = ?').all(req.condoId ?? user.condoId, collection) as { data: string }[];
     result[collection] = rows.map((r) => JSON.parse(r.data));
   }
-  const auditRows = db.prepare('SELECT * FROM audit WHERE condo_id = ? ORDER BY date DESC, time DESC LIMIT 200').all(user.condoId) as Record<string, string>[];
+  const auditRows = db.prepare('SELECT * FROM audit WHERE condo_id = ? ORDER BY date DESC, time DESC LIMIT 200').all(req.condoId ?? user.condoId) as Record<string, string>[];
   result.audit = MANAGERS.includes(user.role)
     ? auditRows.map((a) => ({ id: a.id, acao: a.action, usuario: a.user_name, papel: a.role, detalhe: a.detail ?? undefined, data: a.date, hora: a.time }))
     : [];
@@ -398,7 +426,7 @@ app.get('/api/state', auth, (req: AuthedRequest, res) => {
 app.post('/api/audit', auth, (req: AuthedRequest, res) => {
   const { acao, detalhe } = req.body as { acao?: string; detalhe?: string };
   if (!acao) return res.status(400).json({ error: 'Ação obrigatória.' });
-  addAudit(req.user!, acao, detalhe);
+  addAudit(req.user!, req.condoId ?? req.user!.condoId,acao, detalhe);
   res.status(201).json({ ok: true });
 });
 
@@ -419,15 +447,15 @@ app.post('/api/:collection', auth, (req: AuthedRequest, res) => {
     }
   }
   db.prepare('INSERT OR REPLACE INTO records (collection, id, condo_id, data) VALUES (?, ?, ?, ?)')
-    .run(collection, item.id, req.user!.condoId, JSON.stringify(item));
-  addAudit(req.user!, `Incluiu registro em ${collection}`, item.id);
+    .run(collection, item.id, req.condoId ?? req.user!.condoId, JSON.stringify(item));
+  addAudit(req.user!, req.condoId ?? req.user!.condoId,`Incluiu registro em ${collection}`, item.id);
   res.status(201).json(item);
 });
 
 app.patch('/api/:collection/:id', auth, (req: AuthedRequest, res) => {
   const collection = String(req.params.collection);
   const id = String(req.params.id);
-  const row = db.prepare('SELECT data FROM records WHERE condo_id = ? AND collection = ? AND id = ?').get(req.user!.condoId, collection, id) as { data: string } | undefined;
+  const row = db.prepare('SELECT data FROM records WHERE condo_id = ? AND collection = ? AND id = ?').get(req.condoId ?? req.user!.condoId, collection, id) as { data: string } | undefined;
   if (!row) return res.status(404).json({ error: 'Registro não encontrado.' });
   const existing = JSON.parse(row.data) as Record<string, unknown>;
   const patch = req.body as Record<string, unknown>;
@@ -436,8 +464,8 @@ app.patch('/api/:collection/:id', auth, (req: AuthedRequest, res) => {
   }
   const updated = { ...existing, ...patch, id };
   db.prepare('UPDATE records SET data = ? WHERE condo_id = ? AND collection = ? AND id = ?')
-    .run(JSON.stringify(updated), req.user!.condoId, collection, id);
-  addAudit(req.user!, `Alterou registro em ${collection}`, id);
+    .run(JSON.stringify(updated), req.condoId ?? req.user!.condoId, collection, id);
+  addAudit(req.user!, req.condoId ?? req.user!.condoId,`Alterou registro em ${collection}`, id);
   res.json(updated);
 });
 
@@ -445,8 +473,8 @@ app.delete('/api/:collection/:id', auth, (req: AuthedRequest, res) => {
   const collection = String(req.params.collection);
   const id = String(req.params.id);
   if (!can(collection, req.user!, 'remove')) return res.status(403).json({ error: 'Você não tem permissão para excluir neste módulo.' });
-  db.prepare('DELETE FROM records WHERE condo_id = ? AND collection = ? AND id = ?').run(req.user!.condoId, collection, id);
-  addAudit(req.user!, `Excluiu registro em ${collection}`, id);
+  db.prepare('DELETE FROM records WHERE condo_id = ? AND collection = ? AND id = ?').run(req.condoId ?? req.user!.condoId, collection, id);
+  addAudit(req.user!, req.condoId ?? req.user!.condoId,`Excluiu registro em ${collection}`, id);
   res.status(204).end();
 });
 

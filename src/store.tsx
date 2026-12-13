@@ -5,8 +5,10 @@ import { nowTime, todayISO, uid } from './utils';
 
 const STATE_KEY = 'condogestor.state.v1';
 const TOKEN_KEY = 'condogestor.token';
+const CONDO_KEY = 'condogestor.activeCondo';
 const API_BASE = ((import.meta.env.VITE_API_BASE as string | undefined) || '').replace(/\/$/, '');
 const apiUrl = (path: string) => `${API_BASE}/api${path}`;
+const getActiveCondo = () => localStorage.getItem(CONDO_KEY);
 
 function loadState(): AppState {
   try {
@@ -31,8 +33,10 @@ interface StoreValue {
   demoKey: string | null;
   configLoading: boolean;
   twoFactorEnabled: boolean;
+  activeCondoId: string | null;
   toasts: Toast[];
   setDemoKey: (key: string) => Promise<boolean>;
+  setActiveCondo: (id: string) => Promise<void>;
   login: (email: string, password: string) => Promise<{ ok: boolean; twoFactorRequired?: boolean }>;
   verifyTwoFactor: (code: string) => Promise<boolean>;
   setupTwoFactor: () => Promise<{ secret: string; uri: string } | null>;
@@ -62,12 +66,14 @@ const getDemoKey = () => {
 async function api<T>(path: string, options: RequestInit = {}): Promise<T> {
   const token = getToken();
   const demoKey = getDemoKey();
+  const condoId = getActiveCondo();
   const res = await fetch(apiUrl(path), {
     ...options,
     headers: {
       'Content-Type': 'application/json',
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
       ...(demoKey ? { 'x-demo-key': demoKey } : {}),
+      ...(condoId ? { 'x-condo-id': condoId } : {}),
       ...(options.headers ?? {}),
     },
   });
@@ -92,6 +98,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const [demoKey, setDemoKeyState] = useState<string | null>(getDemoKey);
   const [configLoading, setConfigLoading] = useState(true);
   const [twoFactorEnabled, setTwoFactorEnabled] = useState(false);
+  const [activeCondoId, setActiveCondoId] = useState<string | null>(getActiveCondo);
   const [toasts, setToasts] = useState<Toast[]>([]);
   const timerRef = useRef<number | undefined>(undefined);
   const chainRef = useRef<Promise<unknown>>(Promise.resolve());
@@ -174,6 +181,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       }
     })();
   }, []);
+
+  const setActiveCondo = useCallback(async (id: string) => {
+    if (getActiveCondo() === id) return;
+    localStorage.setItem(CONDO_KEY, id);
+    setActiveCondoId(id);
+    await refresh();
+    notify('Contexto de condomínio alterado.', 'info');
+  }, [refresh, notify]);
 
   const login = useCallback(async (email: string, password: string) => {
     setBusy(true);
@@ -258,6 +273,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const logout = useCallback(() => {
     const token = getToken();
     localStorage.removeItem(TOKEN_KEY);
+    localStorage.removeItem(CONDO_KEY);
+    setActiveCondoId(null);
     setState((s) => ({ ...s, session: null }));
     if (token) void fetch(apiUrl('/auth/logout'), { method: 'POST', headers: { Authorization: `Bearer ${token}`, ...(getDemoKey() ? { 'x-demo-key': getDemoKey()! } : {}) } }).catch(() => {});
   }, []);
@@ -408,8 +425,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   }, [online]);
 
   const value = useMemo<StoreValue>(
-    () => ({ state, session: state.session, online, busy, syncing, demoRequired, demoKey, configLoading, twoFactorEnabled, toasts, setDemoKey, login, verifyTwoFactor, setupTwoFactor, enableTwoFactor, disableTwoFactor, logout, validateInvite, uploadFiles, saveSignature, add, update, remove, log, notify, sync, refresh, dismissToast }),
-    [state, online, busy, syncing, demoRequired, demoKey, configLoading, twoFactorEnabled, toasts, setDemoKey, login, verifyTwoFactor, setupTwoFactor, enableTwoFactor, disableTwoFactor, logout, validateInvite, uploadFiles, saveSignature, add, update, remove, log, notify, sync, refresh, dismissToast],
+    () => ({ state, session: state.session, online, busy, syncing, demoRequired, demoKey, configLoading, twoFactorEnabled, activeCondoId, toasts, setDemoKey, setActiveCondo, login, verifyTwoFactor, setupTwoFactor, enableTwoFactor, disableTwoFactor, logout, validateInvite, uploadFiles, saveSignature, add, update, remove, log, notify, sync, refresh, dismissToast }),
+    [state, online, busy, syncing, demoRequired, demoKey, configLoading, twoFactorEnabled, activeCondoId, toasts, setDemoKey, setActiveCondo, login, verifyTwoFactor, setupTwoFactor, enableTwoFactor, disableTwoFactor, logout, validateInvite, uploadFiles, saveSignature, add, update, remove, log, notify, sync, refresh, dismissToast],
   );
 
   return <StoreContext.Provider value={value}>{children}</StoreContext.Provider>;

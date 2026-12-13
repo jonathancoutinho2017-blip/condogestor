@@ -5,7 +5,7 @@ import {
   MapPin, Palette, Plus, Save, ScanLine, Settings, Shield, ShieldCheck, Smartphone,
   Sun, Timer, UserPlus, Users, WifiOff, type LucideIcon,
 } from 'lucide-react';
-import { accounts, condo } from '../data';
+import { accounts, condo, condominios } from '../data';
 import { useApp } from '../store';
 import type { Role } from '../types';
 import { Badge, Button, Card, Field, Modal, PageHeader, QRCode, SectionTitle, StatCard, inputClass } from '../ui';
@@ -44,11 +44,7 @@ function Toggle({ checked, onChange, label, description }: { checked: boolean; o
 /* Admin                                                                       */
 /* -------------------------------------------------------------------------- */
 
-const CONDOMINIOS = [
-  { ...condo, atual: true },
-  { id: 'c-2', nome: 'Edifício Vista Parque', endereco: 'Av. Central, 120 · Belo Horizonte/MG', blocos: 2, unidades: 36, sindico: 'Helena Prado', atual: false },
-  { id: 'c-3', nome: 'Condomínio Vila Nova', endereco: 'Rua dos Ipês, 88 · Montes Claros/MG', blocos: 4, unidades: 72, sindico: 'Rafael Nunes', atual: false },
-];
+const CONDOMINIOS = condominios.map((c) => ({ ...c, atual: c.id === 'c-1' }));
 
 const MODULOS = [
   { nome: 'Comunicados e avisos', descricao: 'Mural, comunicados fixados e convocações.' },
@@ -68,7 +64,7 @@ const PLANOS = [
 ];
 
 export function AdminPage() {
-  const { state, log, notify, update } = useApp();
+  const { state, log, notify, update, activeCondoId, setActiveCondo } = useApp();
   const configCobranca = state.settings.find((s) => s.id === 'config');
   const [cobranca, setCobranca] = useState(configCobranca?.cobrancaReservas ?? false);
   const [valores, setValores] = useState<Record<string, string>>(
@@ -151,7 +147,7 @@ export function AdminPage() {
             <Card key={c.id} className="p-4">
               <div className="flex items-start justify-between gap-2">
                 <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-brand-50 text-brand-700"><Building size={19} /></span>
-                {c.atual && <Badge tone="green">Ambiente atual</Badge>}
+                {(activeCondoId ?? 'c-1') === c.id ? <Badge tone="green">Ambiente atual</Badge> : <Badge tone="slate">Disponível</Badge>}
               </div>
               <p className="mt-3 text-sm font-bold text-slate-900">{c.nome}</p>
               <p className="mt-1 flex items-start gap-1.5 text-xs text-slate-500"><MapPin size={13} className="mt-0.5 shrink-0" />{c.endereco}</p>
@@ -159,6 +155,9 @@ export function AdminPage() {
                 <Badge tone="slate">{c.blocos} blocos</Badge>
                 <Badge tone="slate">{c.unidades} unidades</Badge>
                 <Badge tone="blue">Síndico: {c.sindico}</Badge>
+                <Button size="sm" variant={(activeCondoId ?? 'c-1') === c.id ? 'secondary' : 'primary'} disabled={(activeCondoId ?? 'c-1') === c.id} onClick={() => setActiveCondo(c.id)}>
+                  {(activeCondoId ?? 'c-1') === c.id ? 'Em uso' : 'Gerenciar'}
+                </Button>
               </div>
             </Card>
           ))}

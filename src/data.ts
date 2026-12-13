@@ -12,6 +12,12 @@ export const condo = {
   sindico: 'Mariana Costa',
 };
 
+export const condominios = [
+  { ...condo, sindico: 'Mariana Costa' },
+  { id: 'c-2', nome: 'Edifício Vista Parque', endereco: 'Av. Central, 120 · Belo Horizonte/MG', blocos: 2, unidades: 36, sindico: 'Helena Prado' },
+  { id: 'c-3', nome: 'Condomínio Vila Nova', endereco: 'Rua dos Ipês, 88 · Montes Claros/MG', blocos: 4, unidades: 72, sindico: 'Rafael Nunes' },
+];
+
 export const accounts: (Session & { senha: string; email: string })[] = [
   { userId: 'u-sindico', role: 'sindico', name: 'Mariana Costa', unit: '101', block: 'A', condoId: 'c-1', senha: '123456', email: 'sindico@condominio.com.br' },
   { userId: 'u-morador', role: 'morador', kind: 'proprietario', name: 'Carlos Oliveira', unit: '203', block: 'A', condoId: 'c-1', senha: '123456', email: 'carlos@email.com' },
