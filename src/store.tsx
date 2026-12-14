@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { seed } from './data';
-import type { AppState, Attachment, AuditEntry, Invite, Item, ListKey, Movement, QueueItem, Session } from './types';
+import type { AppState, Attachment, AuditEntry, Invite, Item, ListKey, Movement, QueueItem, Session, User } from './types';
 import { nowTime, todayISO, uid } from './utils';
 
 const STATE_KEY = 'condogestor.state.v1';
@@ -37,6 +37,9 @@ interface StoreValue {
   toasts: Toast[];
   setDemoKey: (key: string) => Promise<boolean>;
   setActiveCondo: (id: string) => Promise<void>;
+  createUser: (data: { name: string; email: string; password: string; role: User['role']; condoId: string; kind?: string; unit?: string; block?: string }) => Promise<boolean>;
+  updateUser: (id: string, patch: Partial<User>) => Promise<boolean>;
+  deleteUser: (id: string) => Promise<boolean>;
   login: (email: string, password: string) => Promise<{ ok: boolean; twoFactorRequired?: boolean }>;
   verifyTwoFactor: (code: string) => Promise<boolean>;
   setupTwoFactor: () => Promise<{ secret: string; uri: string } | null>;
@@ -189,6 +192,42 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     await refresh();
     notify('Contexto de condomínio alterado.', 'info');
   }, [refresh, notify]);
+
+  const createUser = useCallback(async (data: { name: string; email: string; password: string; role: User['role']; condoId: string; kind?: string; unit?: string; block?: string }) => {
+    try {
+      await api('/users', { method: 'POST', body: JSON.stringify(data) });
+      await refresh();
+      notify(`Conta criada para ${data.name}.`);
+      return true;
+    } catch (e) {
+      fail(e);
+      return false;
+    }
+  }, [refresh, notify, fail]);
+
+  const updateUser = useCallback(async (id: string, patch: Partial<User>) => {
+    try {
+      await api(`/users/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(patch) });
+      await refresh();
+      notify('Conta atualizada.');
+      return true;
+    } catch (e) {
+      fail(e);
+      return false;
+    }
+  }, [refresh, notify, fail]);
+
+  const deleteUser = useCallback(async (id: string) => {
+    try {
+      await api(`/users/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      await refresh();
+      notify('Conta excluída.');
+      return true;
+    } catch (e) {
+      fail(e);
+      return false;
+    }
+  }, [refresh, notify, fail]);
 
   const login = useCallback(async (email: string, password: string) => {
     setBusy(true);
@@ -425,8 +464,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   }, [online]);
 
   const value = useMemo<StoreValue>(
-    () => ({ state, session: state.session, online, busy, syncing, demoRequired, demoKey, configLoading, twoFactorEnabled, activeCondoId, toasts, setDemoKey, setActiveCondo, login, verifyTwoFactor, setupTwoFactor, enableTwoFactor, disableTwoFactor, logout, validateInvite, uploadFiles, saveSignature, add, update, remove, log, notify, sync, refresh, dismissToast }),
-    [state, online, busy, syncing, demoRequired, demoKey, configLoading, twoFactorEnabled, activeCondoId, toasts, setDemoKey, setActiveCondo, login, verifyTwoFactor, setupTwoFactor, enableTwoFactor, disableTwoFactor, logout, validateInvite, uploadFiles, saveSignature, add, update, remove, log, notify, sync, refresh, dismissToast],
+    () => ({ state, session: state.session, online, busy, syncing, demoRequired, demoKey, configLoading, twoFactorEnabled, activeCondoId, toasts, setDemoKey, setActiveCondo, createUser, updateUser, deleteUser, login, verifyTwoFactor, setupTwoFactor, enableTwoFactor, disableTwoFactor, logout, validateInvite, uploadFiles, saveSignature, add, update, remove, log, notify, sync, refresh, dismissToast }),
+    [state, online, busy, syncing, demoRequired, demoKey, configLoading, twoFactorEnabled, activeCondoId, toasts, setDemoKey, setActiveCondo, createUser, updateUser, deleteUser, login, verifyTwoFactor, setupTwoFactor, enableTwoFactor, disableTwoFactor, logout, validateInvite, uploadFiles, saveSignature, add, update, remove, log, notify, sync, refresh, dismissToast],
   );
 
   return <StoreContext.Provider value={value}>{children}</StoreContext.Provider>;

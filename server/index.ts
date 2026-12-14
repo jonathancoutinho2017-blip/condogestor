@@ -27,7 +27,8 @@ db.exec(`
     unit TEXT,
     block TEXT,
     condo_id TEXT NOT NULL,
-    password_hash TEXT NOT NULL
+    password_hash TEXT NOT NULL,
+    active INTEGER NOT NULL DEFAULT 1
   );
   CREATE TABLE IF NOT EXISTS records (
     collection TEXT NOT NULL,
@@ -59,6 +60,7 @@ db.exec(`
 const colunasUsuario = (db.prepare('PRAGMA table_info(users)').all() as { name: string }[]).map((c) => c.name);
 if (!colunasUsuario.includes('two_factor_secret')) db.exec('ALTER TABLE users ADD COLUMN two_factor_secret TEXT');
 if (!colunasUsuario.includes('two_factor_enabled')) db.exec('ALTER TABLE users ADD COLUMN two_factor_enabled INTEGER NOT NULL DEFAULT 0');
+if (!colunasUsuario.includes('active')) db.exec('ALTER TABLE users ADD COLUMN active INTEGER NOT NULL DEFAULT 1');
 
 const COLLECTIONS = Object.keys(seed).filter((k) => k !== 'session' && k !== 'audit' && k !== 'queue') as (keyof typeof seed)[];
 
@@ -193,6 +195,7 @@ function auth(req: AuthedRequest, res: Response, next: NextFunction) {
     }
     const row = db.prepare('SELECT * FROM users WHERE id = ?').get(payload.sub) as Record<string, string> | undefined;
     if (!row) return res.status(401).json({ error: 'Usuário não encontrado.' });
+    if (Number(row.active) === 0) return res.status(401).json({ error: 'Conta desativada.' });
     req.user = {
       id: row.id, name: row.name, role: row.role as Role,
       kind: row.kind || undefined, unit: row.unit || undefined,
@@ -265,7 +268,7 @@ app.post('/api/auth/login', (req, res) => {
     return res.status(429).json({ error: 'Muitas tentativas de login. Tente novamente em 15 minutos.' });
   }
   const row = db.prepare('SELECT * FROM users WHERE email = ?').get(identificador) as Record<string, string> | undefined;
-  if (!row || !bcrypt.compareSync(password, row.password_hash)) {
+  if (!row || Number(row.active) === 0 || !bcrypt.compareSync(password, row.password_hash)) {
     return res.status(401).json({ error: 'E-mail ou senha incorretos.' });
   }
   if (Number(row.two_factor_enabled) === 1) {
@@ -420,6 +423,18 @@ app.get('/api/state', auth, (req: AuthedRequest, res) => {
     ? auditRows.map((a) => ({ id: a.id, acao: a.action, usuario: a.user_name, papel: a.role, detalhe: a.detail ?? undefined, data: a.date, hora: a.time }))
     : [];
   result.queue = [];
+  if (user.role === 'admin') {
+    const usuarios = db.prepare('SELECT id, email, name, role, kind, unit, block, condo_id, active FROM users ORDER BY name').all() as Record<string, string | number | null>[];
+    result.users = usuarios.map((u) => ({
+      id: u.id, email: u.email, name: u.name, role: u.role,
+      ...(u.kind ? { kind: u.kind } : {}),
+      ...(u.unit ? { unit: u.unit } : {}),
+      ...(u.block ? { block: u.block } : {}),
+      condoId: u.condo_id, active: Number(u.active) === 1,
+    }));
+  } else {
+    result.users = [];
+  }
   res.json(result);
 });
 
@@ -428,6 +443,69 @@ app.post('/api/audit', auth, (req: AuthedRequest, res) => {
   if (!acao) return res.status(400).json({ error: 'Ação obrigatória.' });
   addAudit(req.user!, req.condoId ?? req.user!.condoId,acao, detalhe);
   res.status(201).json({ ok: true });
+});
+
+// Gestão de usuários (somente administradores da plataforma).
+const soAdmin = (req: AuthedRequest, res: Response, next: NextFunction) => {
+  if (req.user?.role !== 'admin') return res.status(403).json({ error: 'Apenas administradores podem gerenciar usuários.' });
+  next();
+};
+
+app.get('/api/users', auth, soAdmin, (_req, res) => {
+  const usuarios = db.prepare('SELECT id, email, name, role, kind, unit, block, condo_id, active FROM users ORDER BY name').all() as Record<string, string | number | null>[];
+  res.json(usuarios.map((u) => ({
+    id: u.id, email: u.email, name: u.name, role: u.role,
+    ...(u.kind ? { kind: u.kind } : {}),
+    ...(u.unit ? { unit: u.unit } : {}),
+    ...(u.block ? { block: u.block } : {}),
+    condoId: u.condo_id, active: Number(u.active) === 1,
+  })));
+});
+
+app.post('/api/users', auth, soAdmin, (req: AuthedRequest, res) => {
+  const { name, email, password, role, condoId, kind, unit, block } = req.body as Record<string, string | undefined>;
+  if (!name?.trim() || !email?.trim() || !role || !condoId) {
+    return res.status(400).json({ error: 'Informe nome, e-mail, perfil e condomínio.' });
+  }
+  if (!['sindico', 'morador', 'porteiro', 'prestador', 'admin'].includes(role)) {
+    return res.status(400).json({ error: 'Perfil inválido.' });
+  }
+  if (!condominios.some((c) => c.id === condoId)) return res.status(400).json({ error: 'Condomínio inválido.' });
+  const existe = db.prepare('SELECT id FROM users WHERE email = ?').get(email.trim().toLowerCase());
+  if (existe) return res.status(409).json({ error: 'Já existe usuário com este e-mail.' });
+  const id = `u-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  db.prepare(`INSERT INTO users (id, email, name, role, kind, unit, block, condo_id, password_hash, active)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`)
+    .run(id, email.trim().toLowerCase(), name.trim(), role, kind ?? null, unit ?? null, block ?? null, condoId, bcrypt.hashSync(password?.trim() || '123456', 10));
+  addAudit(req.user!, req.condoId ?? req.user!.condoId, 'Criou conta de usuário', `${name.trim()} · ${role} · ${condoId}`);
+  res.status(201).json({ id, email: email.trim().toLowerCase(), name: name.trim(), role, condoId, active: true });
+});
+
+app.patch('/api/users/:id', auth, soAdmin, (req: AuthedRequest, res) => {
+  const id = String(req.params.id);
+  const row = db.prepare('SELECT * FROM users WHERE id = ?').get(id) as Record<string, string | number> | undefined;
+  if (!row) return res.status(404).json({ error: 'Usuário não encontrado.' });
+  const patch = req.body as Record<string, string | number | undefined>;
+  const permitidos = ['name', 'email', 'role', 'kind', 'unit', 'block', 'condo_id', 'condoId', 'active', 'password_hash'];
+  for (const [chave, valor] of Object.entries(patch)) {
+    if (!permitidos.includes(chave)) continue;
+    const coluna = chave === 'condoId' ? 'condo_id' : chave;
+    if (chave === 'password_hash' && valor) {
+      db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(bcrypt.hashSync(String(valor), 10), id);
+    } else if (coluna !== 'password_hash') {
+      db.prepare(`UPDATE users SET ${coluna} = ? WHERE id = ?`).run(valor ?? null, id);
+    }
+  }
+  addAudit(req.user!, req.condoId ?? req.user!.condoId, 'Atualizou conta de usuário', id);
+  res.json({ ok: true });
+});
+
+app.delete('/api/users/:id', auth, soAdmin, (req: AuthedRequest, res) => {
+  const id = String(req.params.id);
+  if (id === req.user!.id) return res.status(400).json({ error: 'Você não pode excluir sua própria conta.' });
+  db.prepare('DELETE FROM users WHERE id = ?').run(id);
+  addAudit(req.user!, req.condoId ?? req.user!.condoId, 'Excluiu conta de usuário', id);
+  res.status(204).end();
 });
 
 app.post('/api/:collection', auth, (req: AuthedRequest, res) => {

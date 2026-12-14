@@ -7,7 +7,7 @@ import {
 } from 'lucide-react';
 import { accounts, condo, condominios } from '../data';
 import { useApp } from '../store';
-import type { Role } from '../types';
+import type { Role, User } from '../types';
 import { Badge, Button, Card, Field, Modal, PageHeader, QRCode, SectionTitle, StatCard, inputClass } from '../ui';
 import { fmtDate, fmtShort } from '../utils';
 
@@ -64,7 +64,9 @@ const PLANOS = [
 ];
 
 export function AdminPage() {
-  const { state, log, notify, update, activeCondoId, setActiveCondo } = useApp();
+  const { state, log, notify, update, activeCondoId, setActiveCondo, createUser, updateUser, deleteUser } = useApp();
+  const [novoUsuario, setNovoUsuario] = useState(false);
+  const [formUsuario, setFormUsuario] = useState({ name: '', email: '', password: '123456', role: 'sindico' as User['role'], condoId: 'c-1' });
   const configCobranca = state.settings.find((s) => s.id === 'config');
   const [cobranca, setCobranca] = useState(configCobranca?.cobrancaReservas ?? false);
   const [valores, setValores] = useState<Record<string, string>>(
@@ -166,15 +168,20 @@ export function AdminPage() {
 
       <div className="grid gap-4 lg:grid-cols-2">
         <Card className="p-4">
-          <SectionTitle title="Usuários e contas" action={<Button size="sm" variant="secondary" icon={<UserPlus size={14} />} onClick={criarContaSindico}>Criar conta de síndico</Button>} />
+          <SectionTitle title="Usuários e contas" action={<Button size="sm" icon={<UserPlus size={14} />} onClick={() => setNovoUsuario(true)}>Novo usuário</Button>} />
           <div className="divide-y divide-slate-100">
-            {accounts.map((a) => (
-              <div key={a.userId} className="flex items-center justify-between gap-3 py-3 first:pt-0 last:pb-0">
+            {state.users.map((u) => (
+              <div key={u.id} className="flex flex-wrap items-center justify-between gap-2 py-3 first:pt-0 last:pb-0">
                 <div className="min-w-0">
-                  <p className="truncate text-sm font-semibold text-slate-800">{a.name}</p>
-                  <p className="text-[11px] text-slate-400">{a.unit ? `Unidade ${a.block}-${a.unit} · ` : ''}{a.condoId}</p>
+                  <p className="truncate text-sm font-semibold text-slate-800">{u.name}</p>
+                  <p className="truncate text-[11px] text-slate-400">{u.email} · {condominios.find((c) => c.id === u.condoId)?.nome ?? u.condoId}</p>
                 </div>
-                <Badge tone={a.role === 'admin' ? 'violet' : a.role === 'sindico' ? 'blue' : 'slate'}>{ROLE_LABEL[a.role]}</Badge>
+                <div className="flex items-center gap-2">
+                  <Badge tone={u.role === 'admin' ? 'violet' : u.role === 'sindico' ? 'blue' : 'slate'}>{ROLE_LABEL[u.role]}</Badge>
+                  <Badge tone={u.active ? 'green' : 'red'}>{u.active ? 'Ativo' : 'Inativo'}</Badge>
+                  <Button size="sm" variant="ghost" onClick={() => updateUser(u.id, { active: !u.active })}>{u.active ? 'Desativar' : 'Ativar'}</Button>
+                  <Button size="sm" variant="ghost" onClick={() => deleteUser(u.id)}>Excluir</Button>
+                </div>
               </div>
             ))}
           </div>
@@ -216,6 +223,38 @@ export function AdminPage() {
           <div className="rounded-xl bg-slate-50 p-3"><p className="text-[11px] font-semibold uppercase text-slate-400">Atendimento</p><p className="mt-1 text-sm font-semibold text-slate-700">Seg.–sex., 9h às 18h</p></div>
         </div>
       </Card>
+
+      <Modal
+        open={novoUsuario}
+        onClose={() => setNovoUsuario(false)}
+        title="Novo usuário"
+        subtitle="A conta será criada no condomínio selecionado."
+        footer={<><Button variant="secondary" onClick={() => setNovoUsuario(false)}>Cancelar</Button><Button onClick={async () => { const ok = await createUser(formUsuario); if (ok) { setNovoUsuario(false); setFormUsuario({ name: '', email: '', password: '123456', role: 'sindico', condoId: 'c-1' }); } }}>Criar conta</Button></>}
+      >
+        <div className="space-y-4">
+          <Field label="Nome"><input className={inputClass} value={formUsuario.name} onChange={(e) => setFormUsuario({ ...formUsuario, name: e.target.value })} placeholder="Nome completo" /></Field>
+          <Field label="E-mail"><input type="email" className={inputClass} value={formUsuario.email} onChange={(e) => setFormUsuario({ ...formUsuario, email: e.target.value })} placeholder="usuario@email.com" /></Field>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Field label="Perfil">
+              <select className={inputClass} value={formUsuario.role} onChange={(e) => setFormUsuario({ ...formUsuario, role: e.target.value as User['role'] })}>
+                <option value="sindico">Síndico</option>
+                <option value="morador">Morador</option>
+                <option value="porteiro">Porteiro</option>
+                <option value="prestador">Prestador</option>
+                <option value="admin">Administrador</option>
+              </select>
+            </Field>
+            <Field label="Condomínio">
+              <select className={inputClass} value={formUsuario.condoId} onChange={(e) => setFormUsuario({ ...formUsuario, condoId: e.target.value })}>
+                {condominios.map((c) => <option key={c.id} value={c.id}>{c.nome}</option>)}
+              </select>
+            </Field>
+          </div>
+          <Field label="Senha inicial" hint="Padrão: 123456. O usuário poderá trocar depois.">
+            <input className={inputClass} value={formUsuario.password} onChange={(e) => setFormUsuario({ ...formUsuario, password: e.target.value })} />
+          </Field>
+        </div>
+      </Modal>
     </div>
   );
 }

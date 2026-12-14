@@ -77,6 +77,18 @@ export interface Reservation {
   pagamentoStatus?: 'nao_cobrado' | 'pendente' | 'pago';
 }
 
+export interface User {
+  id: string;
+  email: string;
+  name: string;
+  role: Role;
+  kind?: 'proprietario' | 'inquilino';
+  unit?: string;
+  block?: string;
+  condoId: string;
+  active: boolean;
+}
+
 export interface Setting {
   id: string;
   cobrancaReservas: boolean;
@@ -276,6 +288,7 @@ export interface AppState {
   maintenances: Maintenance[];
   assemblies: Assembly[];
   settings: Setting[];
+  users: User[];
   attachments: Attachment[];
   audit: AuditEntry[];
   queue: QueueItem[];

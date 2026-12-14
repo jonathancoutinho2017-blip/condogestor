@@ -182,6 +182,7 @@ export const seed: AppState = {
       { id: 'ap6', titulo: 'Aprovar contas 2024', aFavor: 33, contra: 1, abstencao: 1 },
     ], ata: 'Contas aprovadas sem ressalvas.' },
   ],
+  users: [],
   settings: [
     {
       id: 'config',
