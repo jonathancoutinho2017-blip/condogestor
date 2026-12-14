@@ -438,7 +438,7 @@ export function SegurancaPage() {
 /* -------------------------------------------------------------------------- */
 
 export function ConfiguracoesPage() {
-  const { online, log, notify, changePassword } = useApp();
+  const { online, log, notify, changePassword, pushEnabled, subscribePush, unsubscribePush, sendTestPush } = useApp();
   const [senhaAtual, setSenhaAtual] = useState('');
   const [novaSenha, setNovaSenha] = useState('');
   const [confirmarSenha, setConfirmarSenha] = useState('');
@@ -482,7 +482,8 @@ export function ConfiguracoesPage() {
 
         <Card className="p-4">
           <SectionTitle title="Notificações" />
-          <Toggle checked={push} onChange={setPush} label="Notificações push" description="Avisos de ocorrências, encomendas e reservas no dispositivo." />
+          <Toggle checked={pushEnabled} onChange={async (v) => { if (v) await subscribePush(); else await unsubscribePush(); }} label="Notificações push" description="Avisos de comunicados e emergências no dispositivo." />
+          {pushEnabled && <Button size="sm" variant="secondary" className="my-2" onClick={sendTestPush}>Enviar notificação de teste</Button>}
           <Toggle checked={email} onChange={setEmail} label="Notificações por e-mail" description="Resumos diários e comunicados importantes." />
           <div className="mt-4 rounded-xl bg-slate-50 p-3 text-xs text-slate-500">
             <span className="inline-flex items-center gap-1.5 font-semibold text-slate-700"><Cloud size={14} /> Sincronização: {online ? 'online' : 'offline'}</span>

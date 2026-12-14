@@ -10,6 +10,13 @@ const API_BASE = ((import.meta.env.VITE_API_BASE as string | undefined) || '').r
 const apiUrl = (path: string) => `${API_BASE}/api${path}`;
 const getActiveCondo = () => localStorage.getItem(CONDO_KEY);
 
+function urlBase64ToUint8Array(base64: string) {
+  const padding = '='.repeat((4 - (base64.length % 4)) % 4);
+  const b64 = (base64 + padding).replace(/-/g, '+').replace(/_/g, '/');
+  const raw = atob(b64);
+  return new Uint8Array(Array.from(raw, (c) => c.charCodeAt(0)));
+}
+
 function loadState(): AppState {
   try {
     const raw = localStorage.getItem(STATE_KEY);
@@ -41,6 +48,11 @@ interface StoreValue {
   updateUser: (id: string, patch: Partial<User>) => Promise<boolean>;
   deleteUser: (id: string) => Promise<boolean>;
   changePassword: (senhaAtual: string, novaSenha: string) => Promise<boolean>;
+  vapidPublicKey: string | null;
+  pushEnabled: boolean;
+  subscribePush: () => Promise<boolean>;
+  unsubscribePush: () => Promise<boolean>;
+  sendTestPush: () => Promise<number>;
   login: (email: string, password: string) => Promise<{ ok: boolean; twoFactorRequired?: boolean }>;
   verifyTwoFactor: (code: string) => Promise<boolean>;
   setupTwoFactor: () => Promise<{ secret: string; uri: string } | null>;
@@ -103,6 +115,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const [configLoading, setConfigLoading] = useState(true);
   const [twoFactorEnabled, setTwoFactorEnabled] = useState(false);
   const [activeCondoId, setActiveCondoId] = useState<string | null>(getActiveCondo);
+  const [vapidPublicKey, setVapidPublicKey] = useState<string | null>(null);
+  const [pushEnabled, setPushEnabled] = useState(false);
   const [toasts, setToasts] = useState<Toast[]>([]);
   const timerRef = useRef<number | undefined>(undefined);
   const chainRef = useRef<Promise<unknown>>(Promise.resolve());
@@ -128,7 +142,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     void fetch(apiUrl('/config'))
       .then((r) => r.json())
-      .then((c: { demoRequired?: boolean }) => setDemoRequired(!!c.demoRequired))
+      .then((c: { demoRequired?: boolean; vapidPublicKey?: string }) => {
+        setDemoRequired(!!c.demoRequired);
+        setVapidPublicKey(c.vapidPublicKey ?? null);
+      })
       .catch(() => {})
       .finally(() => setConfigLoading(false));
   }, []);
@@ -229,6 +246,58 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       return false;
     }
   }, [refresh, notify, fail]);
+
+  const subscribePush = useCallback(async () => {
+    try {
+      if (!('Notification' in window) || !('serviceWorker' in navigator) || !vapidPublicKey) {
+        notify('Este navegador não suporta notificações push.', 'error');
+        return false;
+      }
+      const permissao = await Notification.requestPermission();
+      if (permissao !== 'granted') {
+        notify('Permissão de notificação negada.', 'error');
+        return false;
+      }
+      const registro = await navigator.serviceWorker.ready;
+      const inscricao = await registro.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: urlBase64ToUint8Array(vapidPublicKey),
+      });
+      await api('/push/subscribe', { method: 'POST', body: JSON.stringify({ subscription: inscricao.toJSON() }) });
+      setPushEnabled(true);
+      notify('Notificações push ativadas.');
+      return true;
+    } catch (e) {
+      fail(e);
+      return false;
+    }
+  }, [vapidPublicKey, notify, fail]);
+
+  const unsubscribePush = useCallback(async () => {
+    try {
+      const registro = await navigator.serviceWorker.ready;
+      const inscricao = await registro.pushManager.getSubscription();
+      if (inscricao) await inscricao.unsubscribe();
+      await api('/push/unsubscribe', { method: 'POST' });
+      setPushEnabled(false);
+      notify('Notificações push desativadas.', 'info');
+      return true;
+    } catch (e) {
+      fail(e);
+      return false;
+    }
+  }, [notify, fail]);
+
+  const sendTestPush = useCallback(async () => {
+    try {
+      const res = await api<{ enviados: number }>('/push/test', { method: 'POST' });
+      notify(`Notificação enviada para ${res.enviados} dispositivo(s).`);
+      return res.enviados;
+    } catch (e) {
+      fail(e);
+      return 0;
+    }
+  }, [notify, fail]);
 
   const changePassword = useCallback(async (senhaAtual: string, novaSenha: string) => {
     try {
@@ -476,8 +545,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   }, [online]);
 
   const value = useMemo<StoreValue>(
-    () => ({ state, session: state.session, online, busy, syncing, demoRequired, demoKey, configLoading, twoFactorEnabled, activeCondoId, toasts, setDemoKey, setActiveCondo, createUser, updateUser, deleteUser, changePassword, login, verifyTwoFactor, setupTwoFactor, enableTwoFactor, disableTwoFactor, logout, validateInvite, uploadFiles, saveSignature, add, update, remove, log, notify, sync, refresh, dismissToast }),
-    [state, online, busy, syncing, demoRequired, demoKey, configLoading, twoFactorEnabled, activeCondoId, toasts, setDemoKey, setActiveCondo, createUser, updateUser, deleteUser, changePassword, login, verifyTwoFactor, setupTwoFactor, enableTwoFactor, disableTwoFactor, logout, validateInvite, uploadFiles, saveSignature, add, update, remove, log, notify, sync, refresh, dismissToast],
+    () => ({ state, session: state.session, online, busy, syncing, demoRequired, demoKey, configLoading, twoFactorEnabled, activeCondoId, vapidPublicKey, pushEnabled, toasts, setDemoKey, setActiveCondo, createUser, updateUser, deleteUser, changePassword, subscribePush, unsubscribePush, sendTestPush, login, verifyTwoFactor, setupTwoFactor, enableTwoFactor, disableTwoFactor, logout, validateInvite, uploadFiles, saveSignature, add, update, remove, log, notify, sync, refresh, dismissToast }),
+    [state, online, busy, syncing, demoRequired, demoKey, configLoading, twoFactorEnabled, activeCondoId, vapidPublicKey, pushEnabled, toasts, setDemoKey, setActiveCondo, createUser, updateUser, deleteUser, changePassword, subscribePush, unsubscribePush, sendTestPush, login, verifyTwoFactor, setupTwoFactor, enableTwoFactor, disableTwoFactor, logout, validateInvite, uploadFiles, saveSignature, add, update, remove, log, notify, sync, refresh, dismissToast],
   );
 
   return <StoreContext.Provider value={value}>{children}</StoreContext.Provider>;

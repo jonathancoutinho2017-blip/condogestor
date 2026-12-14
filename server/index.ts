@@ -3,6 +3,7 @@ import express, { type NextFunction, type Request, type Response } from 'express
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import * as OTPAuth from 'otpauth';
+import * as webpush from 'web-push';
 import { DatabaseSync } from 'node:sqlite';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -53,8 +54,29 @@ db.exec(`
     created TEXT NOT NULL,
     revoked INTEGER NOT NULL DEFAULT 0
   );
+  CREATE TABLE IF NOT EXISTS push_keys (
+    id TEXT PRIMARY KEY,
+    public_key TEXT NOT NULL,
+    private_key TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS push_subscriptions (
+    user_id TEXT NOT NULL,
+    condo_id TEXT NOT NULL,
+    subscription TEXT NOT NULL,
+    PRIMARY KEY (user_id, condo_id)
+  );
   CREATE INDEX IF NOT EXISTS idx_records_condo ON records(condo_id, collection);
 `);
+
+// Chaves VAPID persistentes no banco, para que os registros dos navegadores continuem válidos.
+let vapid = db.prepare('SELECT public_key, private_key FROM push_keys WHERE id = ?').get('vapid') as { public_key: string; private_key: string } | undefined;
+if (!vapid) {
+  const geradas = webpush.generateVAPIDKeys();
+  vapid = { public_key: geradas.publicKey, private_key: geradas.privateKey };
+  db.prepare('INSERT INTO push_keys (id, public_key, private_key) VALUES (?, ?, ?)').run('vapid', vapid.public_key, vapid.private_key);
+}
+webpush.setVapidDetails('mailto:suporte@condogestor.com.br', vapid.public_key, vapid.private_key);
+const vapidPublicKey = vapid.public_key;
 
 // Migração simples para bancos criados antes do 2FA.
 const colunasUsuario = (db.prepare('PRAGMA table_info(users)').all() as { name: string }[]).map((c) => c.name);
@@ -164,7 +186,7 @@ app.use((_req, res, next) => {
   next();
 });
 
-app.get('/api/config', (_req, res) => res.json({ demoRequired: !!DEMO_KEY }));
+app.get('/api/config', (_req, res) => res.json({ demoRequired: !!DEMO_KEY, vapidPublicKey }));
 app.get('/api/verify-key', (req, res) => {
   if (!DEMO_KEY) return res.json({ ok: true });
   if (req.header('x-demo-key') !== DEMO_KEY) return res.status(401).json({ error: 'Chave de acesso inválida.' });
@@ -256,6 +278,24 @@ function addAudit(user: { name: string; role: Role }, condoId: string, action: s
   const { date, time } = now();
   db.prepare('INSERT INTO audit (id, condo_id, user_name, role, action, detail, date, time) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
     .run(`${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, condoId, user.name, user.role, action, detail ?? null, date, time);
+}
+
+async function enviarPush(condoId: string, titulo: string, mensagem: string, url = '/') {
+  const linhas = db.prepare('SELECT subscription FROM push_subscriptions WHERE condo_id = ?').all(condoId) as { subscription: string }[];
+  if (!linhas.length) return 0;
+  let enviados = 0;
+  await Promise.allSettled(linhas.map(async (linha) => {
+    try {
+      await webpush.sendNotification(JSON.parse(linha.subscription), JSON.stringify({ title: titulo, body: mensagem, url }));
+      enviados += 1;
+    } catch (e) {
+      const status = (e as { statusCode?: number }).statusCode;
+      if (status === 404 || status === 410) {
+        db.prepare('DELETE FROM push_subscriptions WHERE subscription = ?').run(linha.subscription);
+      }
+    }
+  }));
+  return enviados;
 }
 
 app.get('/api/health', (_req, res) => res.json({ ok: true, service: 'condogestor-api' }));
@@ -523,6 +563,25 @@ app.delete('/api/users/:id', auth, soAdmin, (req: AuthedRequest, res) => {
   res.status(204).end();
 });
 
+app.post('/api/push/subscribe', auth, (req: AuthedRequest, res) => {
+  const subscription = req.body?.subscription;
+  if (!subscription?.endpoint) return res.status(400).json({ error: 'Inscrição inválida.' });
+  db.prepare('INSERT OR REPLACE INTO push_subscriptions (user_id, condo_id, subscription) VALUES (?, ?, ?)')
+    .run(req.user!.id, req.condoId ?? req.user!.condoId, JSON.stringify(subscription));
+  res.json({ ok: true });
+});
+
+app.post('/api/push/unsubscribe', auth, (req: AuthedRequest, res) => {
+  db.prepare('DELETE FROM push_subscriptions WHERE user_id = ? AND condo_id = ?').run(req.user!.id, req.condoId ?? req.user!.condoId);
+  res.json({ ok: true });
+});
+
+app.post('/api/push/test', auth, async (req: AuthedRequest, res) => {
+  const enviados = await enviarPush(req.condoId ?? req.user!.condoId, 'CondoGestor', 'Notificação de teste recebida com sucesso.', '/');
+  addAudit(req.user!, req.condoId ?? req.user!.condoId, 'Enviou notificação push de teste', `${enviados} destinatário(s)`);
+  res.json({ ok: true, enviados });
+});
+
 app.post('/api/:collection', auth, (req: AuthedRequest, res) => {
   const collection = String(req.params.collection);
   if (!COLLECTIONS.includes(collection as keyof typeof seed) || !can(collection, req.user!, 'create')) {
@@ -542,6 +601,15 @@ app.post('/api/:collection', auth, (req: AuthedRequest, res) => {
   db.prepare('INSERT OR REPLACE INTO records (collection, id, condo_id, data) VALUES (?, ?, ?, ?)')
     .run(collection, item.id, req.condoId ?? req.user!.condoId, JSON.stringify(item));
   addAudit(req.user!, req.condoId ?? req.user!.condoId,`Incluiu registro em ${collection}`, item.id);
+  if (collection === 'notices' || collection === 'emergencies') {
+    const dados = item as unknown as { titulo?: string; corpo?: string; descricao?: string };
+    void enviarPush(
+      req.condoId ?? req.user!.condoId,
+      collection === 'emergencies' ? `Emergência: ${dados.titulo ?? 'Alerta'}` : dados.titulo ?? 'Novo comunicado',
+      dados.corpo ?? dados.descricao ?? '',
+      collection === 'emergencies' ? '/emergencias' : '/comunicados',
+    );
+  }
   res.status(201).json(item);
 });
 

@@ -75,6 +75,7 @@ Senha para todas as contas: **123456**.
 - **Múltiplos condomínios:** registros isolados por `condo_id` no banco; o administrador alterna o contexto entre os condomínios na tela de administração, e a API honra o cabeçalho `x-condo-id` somente para administradores.
 - **Usuários reais por condomínio:** o administrador cria contas (nome, e-mail, perfil, condomínio e senha inicial), ativa/desativa ou exclui usuários; contas inativas não conseguem entrar. Senhas são armazenadas com bcrypt.
 - **Troca de senha:** qualquer perfil acessa “Minha conta” e altera sua senha informando a atual; outras sessões do usuário são revogadas automaticamente.
+- **Notificações push reais:** Web Push com chaves VAPID persistidas no banco, inscrição pelo navegador e service worker que exibe e abre notificações. Comunicados e emergências disparam avisos para o condomínio; há botão de teste em Configurações.
 - **Offline:** o frontend enfileira operações no `localStorage` quando não há conexão e as replaya automaticamente ao voltar (com `POST`/`PATCH`/`DELETE`).
 
 Para produção, defina `JWT_SECRET`, `DEMO_KEY` e `PORT` por variáveis de ambiente. Sem `DEMO_KEY`, a tela de chave não aparece; com ela, todas as rotas `/api` (exceto config/verify/health) exigem o header `x-demo-key`.
@@ -120,6 +121,6 @@ cd android
 
 1. Recuperação de senha por e-mail (requer serviço de envio).
 2. Upload real de fotos e assinaturas digitais.
-3. Notificações push.
+3. Persistência das chaves VAPID em ambiente com disco permanente (o plano gratuito do Render reinicia o banco e exige nova inscrição).
 4. Empacotamento nativo Android/iOS via Capacitor.
 5. IA com modelo de linguagem remoto (pago): resumos mais elaborados, chatbot para o síndico e análise de atas — a ser avaliada em evolução futura, com chave apenas no servidor.
