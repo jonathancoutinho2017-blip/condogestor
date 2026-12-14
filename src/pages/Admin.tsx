@@ -438,7 +438,10 @@ export function SegurancaPage() {
 /* -------------------------------------------------------------------------- */
 
 export function ConfiguracoesPage() {
-  const { online, log, notify } = useApp();
+  const { online, log, notify, changePassword } = useApp();
+  const [senhaAtual, setSenhaAtual] = useState('');
+  const [novaSenha, setNovaSenha] = useState('');
+  const [confirmarSenha, setConfirmarSenha] = useState('');
   const [nome, setNome] = useState(condo.nome);
   const [endereco, setEndereco] = useState(condo.endereco);
   const [push, setPush] = useState(true);
@@ -487,6 +490,21 @@ export function ConfiguracoesPage() {
           </div>
         </Card>
       </div>
+
+      <Card className="p-4">
+        <SectionTitle title="Alterar senha" />
+        <p className="mb-3 text-xs text-slate-500">Ao alterar, as outras sessões deste usuário são encerradas por segurança.</p>
+        <div className="grid gap-3 sm:grid-cols-3">
+          <Field label="Senha atual"><input type="password" className={inputClass} value={senhaAtual} onChange={(e) => setSenhaAtual(e.target.value)} autoComplete="current-password" /></Field>
+          <Field label="Nova senha" hint="Mínimo de 6 caracteres"><input type="password" className={inputClass} value={novaSenha} onChange={(e) => setNovaSenha(e.target.value)} autoComplete="new-password" /></Field>
+          <Field label="Confirmar nova senha"><input type="password" className={inputClass} value={confirmarSenha} onChange={(e) => setConfirmarSenha(e.target.value)} autoComplete="new-password" /></Field>
+        </div>
+        <Button size="sm" className="mt-4" disabled={!senhaAtual || novaSenha.length < 6 || novaSenha !== confirmarSenha} onClick={async () => {
+          if (await changePassword(senhaAtual, novaSenha)) {
+            setSenhaAtual(''); setNovaSenha(''); setConfirmarSenha('');
+          }
+        }}>Salvar nova senha</Button>
+      </Card>
 
       <div className="grid gap-4 lg:grid-cols-2">
         <Card className="p-4">

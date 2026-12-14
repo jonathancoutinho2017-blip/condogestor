@@ -40,6 +40,7 @@ interface StoreValue {
   createUser: (data: { name: string; email: string; password: string; role: User['role']; condoId: string; kind?: string; unit?: string; block?: string }) => Promise<boolean>;
   updateUser: (id: string, patch: Partial<User>) => Promise<boolean>;
   deleteUser: (id: string) => Promise<boolean>;
+  changePassword: (senhaAtual: string, novaSenha: string) => Promise<boolean>;
   login: (email: string, password: string) => Promise<{ ok: boolean; twoFactorRequired?: boolean }>;
   verifyTwoFactor: (code: string) => Promise<boolean>;
   setupTwoFactor: () => Promise<{ secret: string; uri: string } | null>;
@@ -228,6 +229,17 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       return false;
     }
   }, [refresh, notify, fail]);
+
+  const changePassword = useCallback(async (senhaAtual: string, novaSenha: string) => {
+    try {
+      await api('/me/password', { method: 'POST', body: JSON.stringify({ senhaAtual, novaSenha }) });
+      notify('Senha alterada com sucesso. Outras sessões foram encerradas.');
+      return true;
+    } catch (e) {
+      fail(e);
+      return false;
+    }
+  }, [notify, fail]);
 
   const login = useCallback(async (email: string, password: string) => {
     setBusy(true);
@@ -464,8 +476,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   }, [online]);
 
   const value = useMemo<StoreValue>(
-    () => ({ state, session: state.session, online, busy, syncing, demoRequired, demoKey, configLoading, twoFactorEnabled, activeCondoId, toasts, setDemoKey, setActiveCondo, createUser, updateUser, deleteUser, login, verifyTwoFactor, setupTwoFactor, enableTwoFactor, disableTwoFactor, logout, validateInvite, uploadFiles, saveSignature, add, update, remove, log, notify, sync, refresh, dismissToast }),
-    [state, online, busy, syncing, demoRequired, demoKey, configLoading, twoFactorEnabled, activeCondoId, toasts, setDemoKey, setActiveCondo, createUser, updateUser, deleteUser, login, verifyTwoFactor, setupTwoFactor, enableTwoFactor, disableTwoFactor, logout, validateInvite, uploadFiles, saveSignature, add, update, remove, log, notify, sync, refresh, dismissToast],
+    () => ({ state, session: state.session, online, busy, syncing, demoRequired, demoKey, configLoading, twoFactorEnabled, activeCondoId, toasts, setDemoKey, setActiveCondo, createUser, updateUser, deleteUser, changePassword, login, verifyTwoFactor, setupTwoFactor, enableTwoFactor, disableTwoFactor, logout, validateInvite, uploadFiles, saveSignature, add, update, remove, log, notify, sync, refresh, dismissToast }),
+    [state, online, busy, syncing, demoRequired, demoKey, configLoading, twoFactorEnabled, activeCondoId, toasts, setDemoKey, setActiveCondo, createUser, updateUser, deleteUser, changePassword, login, verifyTwoFactor, setupTwoFactor, enableTwoFactor, disableTwoFactor, logout, validateInvite, uploadFiles, saveSignature, add, update, remove, log, notify, sync, refresh, dismissToast],
   );
 
   return <StoreContext.Provider value={value}>{children}</StoreContext.Provider>;

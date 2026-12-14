@@ -289,6 +289,21 @@ app.post('/api/auth/login', (req, res) => {
   res.json({ token, session });
 });
 
+app.post('/api/me/password', auth, (req: AuthedRequest, res) => {
+  const { senhaAtual, novaSenha } = req.body as { senhaAtual?: string; novaSenha?: string };
+  if (!senhaAtual || !novaSenha || novaSenha.length < 6) {
+    return res.status(400).json({ error: 'A nova senha deve ter ao menos 6 caracteres.' });
+  }
+  const row = db.prepare('SELECT password_hash FROM users WHERE id = ?').get(req.user!.id) as { password_hash: string } | undefined;
+  if (!row || !bcrypt.compareSync(senhaAtual, row.password_hash)) {
+    return res.status(401).json({ error: 'Senha atual incorreta.' });
+  }
+  db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(bcrypt.hashSync(novaSenha, 10), req.user!.id);
+  if (req.jti) db.prepare('UPDATE sessions SET revoked = 1 WHERE user_id = ? AND jti <> ?').run(req.user!.id, req.jti);
+  addAudit(req.user!, req.condoId ?? req.user!.condoId, 'Alterou sua senha');
+  res.json({ ok: true });
+});
+
 app.post('/api/auth/logout', auth, (req: AuthedRequest, res) => {
   if (req.jti) db.prepare('UPDATE sessions SET revoked = 1 WHERE jti = ?').run(req.jti);
   addAudit(req.user!, req.condoId ?? req.user!.condoId,'Encerrou sessão');

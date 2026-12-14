@@ -2,7 +2,7 @@ import { createContext, useContext, useEffect, useState, type ReactNode } from '
 import {
   AlertTriangle, BarChart3, Building, Building2, CalendarDays, Car, ClipboardList,
   FileText, History, Home, Landmark, LockKeyhole, Megaphone, MessageSquare, Package,
-  QrCode, Settings, Shield, ShieldCheck, Siren, Users, Vote, Wallet, Wrench, type LucideIcon,
+  QrCode, Settings, Shield, ShieldCheck, Siren, UserRound, Users, Vote, Wallet, Wrench, type LucideIcon,
 } from 'lucide-react';
 import type { Role } from './types';
 
@@ -11,6 +11,7 @@ const ALL: Role[] = ['sindico', 'morador', 'porteiro', 'prestador', 'admin'];
 
 export const NAV_ITEMS: NavItem[] = [
   { id: 'inicio', label: 'Início', icon: Home, roles: ALL, group: 'Principal' },
+  { id: 'conta', label: 'Minha conta', icon: UserRound, roles: ALL, group: 'Principal' },
   { id: 'comunicados', label: 'Comunicados', icon: Megaphone, roles: ['sindico', 'morador', 'admin'], group: 'Comunicação' },
   { id: 'mensagens', label: 'Mensagens', icon: MessageSquare, roles: ['sindico', 'morador', 'porteiro', 'admin'], group: 'Comunicação' },
   { id: 'enquetes', label: 'Enquetes e votos', icon: Vote, roles: ['sindico', 'morador', 'admin'], group: 'Comunicação' },

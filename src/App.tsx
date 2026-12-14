@@ -5,6 +5,7 @@ import {
 } from 'lucide-react';
 import { condo, condominios } from './data';
 import { bottomNavFor, NAV_ITEMS, useNav } from './nav';
+import { ContaPage } from './pages/Conta';
 import { DashboardPage } from './pages/Dashboard';
 import { LoginPage } from './pages/Login';
 import { ComunicadosPage, EnquetesPage, MensagensPage, OcorrenciasPage } from './pages/Communication';
@@ -123,6 +124,7 @@ function BottomNav() {
           <div><p className="font-bold text-slate-900">{session.name}</p><p className="text-xs capitalize text-slate-500">{session.role}{session.kind ? ` · ${session.kind}` : ''} · {condo.nome}</p></div>
         </div>
         <div className="mt-4 space-y-2">
+          <Button variant="secondary" className="w-full" icon={<ChevronRight size={16} />} onClick={() => { setProfile(false); navigate('conta'); }}>Minha conta e senha</Button>
           <Button variant="secondary" className="w-full" icon={<ChevronRight size={16} />} onClick={() => { setProfile(false); navigate('configuracoes'); }}>Configurações e preferências</Button>
           <Button variant="secondary" className="w-full" icon={<ChevronRight size={16} />} onClick={() => { setProfile(false); navigate('seguranca'); }}>Segurança e privacidade</Button>
           <Button variant="danger" className="w-full" icon={<LogOut size={16} />} onClick={() => { logout(); setProfile(false); notify('Sessão encerrada.', 'info'); }}>Trocar perfil / Sair</Button>
@@ -195,6 +197,7 @@ export default function App() {
   const current = allowed ? route : 'inicio';
   const pages: Record<string, ReactNode> = {
     inicio: <DashboardPage />,
+    conta: <ContaPage />,
     comunicados: <ComunicadosPage />,
     mensagens: <MensagensPage />,
     enquetes: <EnquetesPage />,
