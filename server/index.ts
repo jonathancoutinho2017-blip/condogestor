@@ -157,7 +157,7 @@ backupDatabase();
 setInterval(backupDatabase, 24 * 60 * 60 * 1000).unref();
 
 type AuthedRequest = Request & {
-  user?: { id: string; name: string; role: Role; kind?: string; unit?: string; block?: string; condoId: string };
+  user?: { id: string; name: string; email?: string; role: Role; kind?: string; unit?: string; block?: string; condoId: string };
   condoId?: string;
   jti?: string;
 };
@@ -219,7 +219,7 @@ function auth(req: AuthedRequest, res: Response, next: NextFunction) {
     if (!row) return res.status(401).json({ error: 'Usuário não encontrado.' });
     if (Number(row.active) === 0) return res.status(401).json({ error: 'Conta desativada.' });
     req.user = {
-      id: row.id, name: row.name, role: row.role as Role,
+      id: row.id, name: row.name, email: row.email, role: row.role as Role,
       kind: row.kind || undefined, unit: row.unit || undefined,
       block: row.block || undefined, condoId: row.condo_id,
     };
@@ -561,6 +561,35 @@ app.delete('/api/users/:id', auth, soAdmin, (req: AuthedRequest, res) => {
   db.prepare('DELETE FROM users WHERE id = ?').run(id);
   addAudit(req.user!, req.condoId ?? req.user!.condoId, 'Excluiu conta de usuário', id);
   res.status(204).end();
+});
+
+// LGPD: exportação e solicitação de exclusão dos dados do titular.
+app.get('/api/me/data', auth, (req: AuthedRequest, res) => {
+  const u = req.user!;
+  const condoId = req.condoId ?? u.condoId;
+  const identificadores = [u.id, u.name, u.email].filter(Boolean) as string[];
+  const pertence = (item: Record<string, unknown>) => Object.values(item)
+    .some((valor) => typeof valor === 'string' && identificadores.includes(valor));
+  const dados: Record<string, unknown> = {
+    conta: { id: u.id, nome: u.name, email: u.email, perfil: u.role, condominio: condoId },
+    exportadoEm: new Date().toISOString(),
+  };
+  for (const collection of COLLECTIONS) {
+    if (collection === 'settings') continue;
+    const linhas = db.prepare('SELECT data FROM records WHERE condo_id = ? AND collection = ?').all(condoId, collection) as { data: string }[];
+    const itens = linhas.map((l) => JSON.parse(l.data) as Record<string, unknown>).filter(pertence);
+    if (itens.length) dados[collection] = itens;
+  }
+  res.json(dados);
+});
+
+app.delete('/api/me/data', auth, (req: AuthedRequest, res) => {
+  const u = req.user!;
+  db.prepare('UPDATE users SET active = 0 WHERE id = ?').run(u.id);
+  db.prepare('UPDATE sessions SET revoked = 1 WHERE user_id = ?').run(u.id);
+  db.prepare('DELETE FROM push_subscriptions WHERE user_id = ?').run(u.id);
+  addAudit(u, req.condoId ?? u.condoId, 'Solicitou exclusão de dados', u.email);
+  res.json({ ok: true });
 });
 
 app.post('/api/push/subscribe', auth, (req: AuthedRequest, res) => {

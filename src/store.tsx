@@ -53,6 +53,8 @@ interface StoreValue {
   subscribePush: () => Promise<boolean>;
   unsubscribePush: () => Promise<boolean>;
   sendTestPush: () => Promise<number>;
+  exportMyData: () => Promise<boolean>;
+  requestDataDeletion: () => Promise<boolean>;
   login: (email: string, password: string) => Promise<{ ok: boolean; twoFactorRequired?: boolean }>;
   verifyTwoFactor: (code: string) => Promise<boolean>;
   setupTwoFactor: () => Promise<{ secret: string; uri: string } | null>;
@@ -296,6 +298,50 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     } catch (e) {
       fail(e);
       return 0;
+    }
+  }, [notify, fail]);
+
+  const exportMyData = useCallback(async () => {
+    try {
+      const token = getToken();
+      const demoKey = getDemoKey();
+      const condoId = getActiveCondo();
+      const res = await fetch(apiUrl('/me/data'), {
+        headers: {
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          ...(demoKey ? { 'x-demo-key': demoKey } : {}),
+          ...(condoId ? { 'x-condo-id': condoId } : {}),
+        },
+      });
+      if (!res.ok) throw new Error('Não foi possível exportar os dados.');
+      const conteudo = await res.text();
+      const blob = new Blob([conteudo], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'condogestor-meus-dados.json';
+      a.click();
+      URL.revokeObjectURL(url);
+      notify('Seus dados foram exportados em JSON.');
+      return true;
+    } catch (e) {
+      fail(e);
+      return false;
+    }
+  }, [notify, fail]);
+
+  const requestDataDeletion = useCallback(async () => {
+    try {
+      await api('/me/data', { method: 'DELETE' });
+      localStorage.removeItem(TOKEN_KEY);
+      localStorage.removeItem(CONDO_KEY);
+      setActiveCondoId(null);
+      setState((s) => ({ ...s, session: null }));
+      notify('Solicitação registrada. A conta foi desativada.', 'info');
+      return true;
+    } catch (e) {
+      fail(e);
+      return false;
     }
   }, [notify, fail]);
 
@@ -545,8 +591,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   }, [online]);
 
   const value = useMemo<StoreValue>(
-    () => ({ state, session: state.session, online, busy, syncing, demoRequired, demoKey, configLoading, twoFactorEnabled, activeCondoId, vapidPublicKey, pushEnabled, toasts, setDemoKey, setActiveCondo, createUser, updateUser, deleteUser, changePassword, subscribePush, unsubscribePush, sendTestPush, login, verifyTwoFactor, setupTwoFactor, enableTwoFactor, disableTwoFactor, logout, validateInvite, uploadFiles, saveSignature, add, update, remove, log, notify, sync, refresh, dismissToast }),
-    [state, online, busy, syncing, demoRequired, demoKey, configLoading, twoFactorEnabled, activeCondoId, vapidPublicKey, pushEnabled, toasts, setDemoKey, setActiveCondo, createUser, updateUser, deleteUser, changePassword, subscribePush, unsubscribePush, sendTestPush, login, verifyTwoFactor, setupTwoFactor, enableTwoFactor, disableTwoFactor, logout, validateInvite, uploadFiles, saveSignature, add, update, remove, log, notify, sync, refresh, dismissToast],
+    () => ({ state, session: state.session, online, busy, syncing, demoRequired, demoKey, configLoading, twoFactorEnabled, activeCondoId, vapidPublicKey, pushEnabled, toasts, setDemoKey, setActiveCondo, createUser, updateUser, deleteUser, changePassword, subscribePush, unsubscribePush, sendTestPush, exportMyData, requestDataDeletion, login, verifyTwoFactor, setupTwoFactor, enableTwoFactor, disableTwoFactor, logout, validateInvite, uploadFiles, saveSignature, add, update, remove, log, notify, sync, refresh, dismissToast }),
+    [state, online, busy, syncing, demoRequired, demoKey, configLoading, twoFactorEnabled, activeCondoId, vapidPublicKey, pushEnabled, toasts, setDemoKey, setActiveCondo, createUser, updateUser, deleteUser, changePassword, subscribePush, unsubscribePush, sendTestPush, exportMyData, requestDataDeletion, login, verifyTwoFactor, setupTwoFactor, enableTwoFactor, disableTwoFactor, logout, validateInvite, uploadFiles, saveSignature, add, update, remove, log, notify, sync, refresh, dismissToast],
   );
 
   return <StoreContext.Provider value={value}>{children}</StoreContext.Provider>;
