@@ -117,6 +117,10 @@ cd android
 - `npm run build` passa com TypeScript estrito no frontend e no servidor.
 - Lighthouse: **100/100/100** em Acessibilidade, Boas Práticas e SEO na tela de login, nos dashboards e nas rotas dos cinco perfis.
 
+## Apresentação
+
+`Apresentacao_CondoGestor.pptx` (18 slides, 16:9) contém a proposta, arquitetura e justificativas das tecnologias, perfis e módulos, segurança, prints das funções principais, status entregue/pendente, checklist para operação em mercado e roadmap de atualizações. Os prints usados estão em `apresentacao/assets/`.
+
 ## Próximos passos
 
 1. Recuperação de senha por e-mail (requer serviço de envio).
