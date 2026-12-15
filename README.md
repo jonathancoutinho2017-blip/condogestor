@@ -121,6 +121,8 @@ cd android
 
 `Apresentacao_CondoGestor.pptx` (18 slides, 16:9) contém a proposta, arquitetura e justificativas das tecnologias, perfis e módulos, segurança, prints das funções principais, status entregue/pendente, checklist para operação em mercado e roadmap de atualizações. Os prints usados estão em `apresentacao/assets/`.
 
+`Notas_Apresentacao_CondoGestor_ABNT.docx` traz, para cada um dos 18 slides, objetivo, fala sugerida, pontos de detalhamento, evidências, perguntas prováveis com respostas e transição para o próximo slide.
+
 ## Próximos passos
 
 1. Recuperação de senha por e-mail (requer serviço de envio).
