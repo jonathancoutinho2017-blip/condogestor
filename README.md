@@ -120,9 +120,9 @@ cd android
 
 ## Apresentação
 
-`Apresentacao_CondoGestor.pptx` (18 slides, 16:9) contém a proposta, arquitetura e justificativas das tecnologias, perfis e módulos, segurança, prints das funções principais, status entregue/pendente, checklist para operação em mercado e roadmap de atualizações. Os prints usados estão em `apresentacao/assets/`.
+`Apresentacao_CondoGestor.pptx` (12 slides, 16:9) é a versão resumida para a banca: problema e resposta, como o aplicativo é usado, prints reais do síndico, do morador e da portaria, IA local, linguagem e banco de dados, ferramentas, segurança/LGPD e o balanço entre o que está pronto e o que falta. Os slides estão divididos em quatro blocos, um por apresentador. A versão completa anterior está em `Apresentacao_CondoGestor_Completa.pptx`.
 
-`Notas_Apresentacao_CondoGestor_ABNT.docx` traz, para cada um dos 18 slides, objetivo, fala sugerida, pontos de detalhamento, evidências, perguntas prováveis com respostas e transição para o próximo slide.
+`Notas_Apresentacao_CondoGestor_ABNT.docx` traz, para cada um dos 12 slides, o apresentador responsável, objetivo, fala sugerida, pontos de apoio, pergunta provável com resposta e transição. A versão completa anterior está em `Notas_Apresentacao_CondoGestor_Completa.docx`.
 
 ## Próximos passos
 
