@@ -60,7 +60,7 @@ Senha para todas as contas: **123456**.
 
 - **Banco:** SQLite nativo do Node (`node:sqlite`), arquivo em `data/condogestor.db`, criado e populado automaticamente na primeira execução.
 - **Autenticação:** senhas com hash bcrypt e token JWT (12h). O frontend guarda o token e o revalida em `/api/me` ao recarregar.
-- **API:** `GET /api/health`, `GET /api/config`, `GET /api/verify-key`, `POST /api/auth/login`, `POST /api/auth/logout`, `POST /api/auth/2fa/verify`, `GET /api/me`, `POST /api/me/2fa/setup`, `POST /api/me/2fa/enable`, `POST /api/me/2fa/disable`, `GET /api/state`, `POST /api/invites/validate`, `POST /api/:collection`, `PATCH /api/:collection/:id`, `DELETE /api/:collection/:id`, `POST /api/audit`.
+- **API:** `GET /api/health`, `GET /api/config`, `GET /api/verify-key`, `POST /api/auth/login`, `POST /api/auth/logout`, `POST /api/auth/2fa/verify`, `GET /api/me`, `POST /api/me/password`, `POST /api/me/2fa/setup`, `POST /api/me/2fa/enable`, `POST /api/me/2fa/disable`, `GET /api/me/data`, `DELETE /api/me/data`, `GET /api/admin/backup`, `POST /api/admin/restore`, `GET /api/state`, `POST /api/invites/validate`, `POST /api/:collection`, `PATCH /api/:collection/:id`, `DELETE /api/:collection/:id`, `POST /api/audit`.
 - **Permissões:** middleware por perfil e coleção (ex.: morador cria ocorrência, mas não lança despesa; prestador atualiza apenas ordens de serviço; síndico/admin gerenciam cadastros).
 - **Validação de QR no servidor:** `POST /api/invites/validate` confere token, validade, cancelamento e limite de usos antes de liberar a entrada e registrar a movimentação. O frontend não decide mais a autorização sozinho.
 - **Proteção contra força bruta:** até 5 tentativas de login por e/IP e 12 validações de QR por IP a cada 15 minutos (além de 5 tentativas por token); respostas `429`.
@@ -77,6 +77,7 @@ Senha para todas as contas: **123456**.
 - **Troca de senha:** qualquer perfil acessa “Minha conta” e altera sua senha informando a atual; outras sessões do usuário são revogadas automaticamente.
 - **Notificações push reais:** Web Push com chaves VAPID persistidas no banco, inscrição pelo navegador e service worker que exibe e abre notificações. Comunicados e emergências disparam avisos para o condomínio; há botão de teste em Configurações.
 - **LGPD avançada:** em “Minha conta”, o usuário exporta seus dados em JSON (`GET /api/me/data`) ou solicita a exclusão (`DELETE /api/me/data`), que desativa a conta, revoga sessões e registra a solicitação na auditoria.
+- **Backup e restauração do condomínio:** em Administração, o superusuário baixa um JSON com todos os registros e contas do condomínio ativo (`GET /api/admin/backup`) e pode restaurá-lo depois (`POST /api/admin/restore`). A restauração roda em transação, valida coleções e registros antes de alterar dados, substitui apenas as coleções presentes no arquivo, reativa contas desativadas e registra a ação na auditoria. Útil para recuperar o banco após reinícios do plano gratuito do Render.
 - **Offline:** o frontend enfileira operações no `localStorage` quando não há conexão e as replaya automaticamente ao voltar (com `POST`/`PATCH`/`DELETE`).
 
 Para produção, defina `JWT_SECRET`, `DEMO_KEY` e `PORT` por variáveis de ambiente. Sem `DEMO_KEY`, a tela de chave não aparece; com ela, todas as rotas `/api` (exceto config/verify/health) exigem o header `x-demo-key`.
@@ -116,6 +117,7 @@ cd android
 ## Qualidade
 
 - `npm run build` passa com TypeScript estrito no frontend e no servidor.
+- `npm test` sobe a API com um banco temporário e roda 7 testes de integração (saúde/chave, permissões por perfil, QR com limite de usos, backup restrito ao admin, restauração/isolamento entre condomínios, restauração de usuário desativado e LGPD).
 - Lighthouse: **100/100/100** em Acessibilidade, Boas Práticas e SEO na tela de login, nos dashboards e nas rotas dos cinco perfis.
 
 ## Apresentação
@@ -128,6 +130,6 @@ cd android
 
 1. Recuperação de senha por e-mail (requer serviço de envio).
 2. Upload real de fotos e assinaturas digitais.
-3. Persistência das chaves VAPID em ambiente com disco permanente (o plano gratuito do Render reinicia o banco e exige nova inscrição) e fluxo formal de exclusão com prazos e comprovação.
+3. Persistência das chaves VAPID em ambiente com disco permanente (o plano gratuito do Render reinicia o banco e exige nova inscrição; o backup manual do condomínio já está disponível em Administração) e fluxo formal de exclusão com prazos e comprovação.
 4. Empacotamento nativo Android/iOS via Capacitor.
 5. IA com modelo de linguagem remoto (pago): resumos mais elaborados, chatbot para o síndico e análise de atas — a ser avaliada em evolução futura, com chave apenas no servidor.

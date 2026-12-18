@@ -55,6 +55,8 @@ interface StoreValue {
   sendTestPush: () => Promise<number>;
   exportMyData: () => Promise<boolean>;
   requestDataDeletion: () => Promise<boolean>;
+  exportCondoBackup: () => Promise<boolean>;
+  restoreCondoBackup: (snapshot: unknown) => Promise<{ ok: boolean; registros?: number; usuarios?: number }>;
   login: (email: string, password: string) => Promise<{ ok: boolean; twoFactorRequired?: boolean }>;
   verifyTwoFactor: (code: string) => Promise<boolean>;
   setupTwoFactor: () => Promise<{ secret: string; uri: string } | null>;
@@ -345,6 +347,62 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     }
   }, [notify, fail]);
 
+  const exportCondoBackup = useCallback(async () => {
+    try {
+      const token = getToken();
+      const demoKey = getDemoKey();
+      const condoIdAtual = getActiveCondo();
+      const res = await fetch(apiUrl('/admin/backup'), {
+        headers: {
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          ...(demoKey ? { 'x-demo-key': demoKey } : {}),
+          ...(condoIdAtual ? { 'x-condo-id': condoIdAtual } : {}),
+        },
+      });
+      if (!res.ok) {
+        let mensagem = 'Não foi possível gerar o backup.';
+        try {
+          const corpo = (await res.json()) as { error?: string };
+          mensagem = corpo.error || mensagem;
+        } catch { /* resposta sem JSON */ }
+        throw new Error(mensagem);
+      }
+      const conteudo = await res.text();
+      const blob = new Blob([conteudo], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `condogestor-backup-${condoIdAtual ?? 'condominio'}-${new Date().toISOString().slice(0, 10)}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+      notify('Backup do condomínio baixado. Guarde o arquivo em local seguro.');
+      await refresh();
+      return true;
+    } catch (e) {
+      fail(e);
+      return false;
+    }
+  }, [notify, fail, refresh]);
+
+  const restoreCondoBackup = useCallback(async (snapshot: unknown) => {
+    try {
+      const res = await api<{ ok: boolean; condoId: string; registros: number; usuarios: number }>('/admin/restore', {
+        method: 'POST',
+        body: JSON.stringify(snapshot),
+      });
+      if (res.condoId && res.condoId !== getActiveCondo()) {
+        localStorage.setItem(CONDO_KEY, res.condoId);
+        setActiveCondoId(res.condoId);
+      }
+      await refresh();
+      notify(`Backup restaurado: ${res.registros} registros e ${res.usuarios} usuários.`);
+      return { ok: true, registros: res.registros, usuarios: res.usuarios };
+    } catch (e) {
+      fail(e);
+      return { ok: false };
+    }
+  }, [refresh, notify, fail]);
+
   const changePassword = useCallback(async (senhaAtual: string, novaSenha: string) => {
     try {
       await api('/me/password', { method: 'POST', body: JSON.stringify({ senhaAtual, novaSenha }) });
@@ -591,8 +649,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   }, [online]);
 
   const value = useMemo<StoreValue>(
-    () => ({ state, session: state.session, online, busy, syncing, demoRequired, demoKey, configLoading, twoFactorEnabled, activeCondoId, vapidPublicKey, pushEnabled, toasts, setDemoKey, setActiveCondo, createUser, updateUser, deleteUser, changePassword, subscribePush, unsubscribePush, sendTestPush, exportMyData, requestDataDeletion, login, verifyTwoFactor, setupTwoFactor, enableTwoFactor, disableTwoFactor, logout, validateInvite, uploadFiles, saveSignature, add, update, remove, log, notify, sync, refresh, dismissToast }),
-    [state, online, busy, syncing, demoRequired, demoKey, configLoading, twoFactorEnabled, activeCondoId, vapidPublicKey, pushEnabled, toasts, setDemoKey, setActiveCondo, createUser, updateUser, deleteUser, changePassword, subscribePush, unsubscribePush, sendTestPush, exportMyData, requestDataDeletion, login, verifyTwoFactor, setupTwoFactor, enableTwoFactor, disableTwoFactor, logout, validateInvite, uploadFiles, saveSignature, add, update, remove, log, notify, sync, refresh, dismissToast],
+    () => ({ state, session: state.session, online, busy, syncing, demoRequired, demoKey, configLoading, twoFactorEnabled, activeCondoId, vapidPublicKey, pushEnabled, toasts, setDemoKey, setActiveCondo, createUser, updateUser, deleteUser, changePassword, subscribePush, unsubscribePush, sendTestPush, exportMyData, requestDataDeletion, exportCondoBackup, restoreCondoBackup, login, verifyTwoFactor, setupTwoFactor, enableTwoFactor, disableTwoFactor, logout, validateInvite, uploadFiles, saveSignature, add, update, remove, log, notify, sync, refresh, dismissToast }),
+    [state, online, busy, syncing, demoRequired, demoKey, configLoading, twoFactorEnabled, activeCondoId, vapidPublicKey, pushEnabled, toasts, setDemoKey, setActiveCondo, createUser, updateUser, deleteUser, changePassword, subscribePush, unsubscribePush, sendTestPush, exportMyData, requestDataDeletion, exportCondoBackup, restoreCondoBackup, login, verifyTwoFactor, setupTwoFactor, enableTwoFactor, disableTwoFactor, logout, validateInvite, uploadFiles, saveSignature, add, update, remove, log, notify, sync, refresh, dismissToast],
   );
 
   return <StoreContext.Provider value={value}>{children}</StoreContext.Provider>;

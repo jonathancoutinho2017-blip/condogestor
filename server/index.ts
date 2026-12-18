@@ -14,9 +14,14 @@ import { nowTime, todayISO } from '../src/utils';
 const PORT = Number(process.env.PORT || 3001);
 const SECRET = process.env.JWT_SECRET || 'condogestor-desenvolvimento-troque-em-producao';
 const DEMO_KEY = process.env.DEMO_KEY || '';
-const DATA_DIR = path.join(process.cwd(), 'data');
+const DATA_DIR = process.env.DB_FILE
+  ? path.dirname(path.resolve(process.env.DB_FILE))
+  : path.join(process.cwd(), 'data');
+const DB_FILE = process.env.DB_FILE
+  ? path.resolve(process.env.DB_FILE)
+  : path.join(DATA_DIR, 'condogestor.db');
 fs.mkdirSync(DATA_DIR, { recursive: true });
-const db = new DatabaseSync(path.join(DATA_DIR, 'condogestor.db'));
+const db = new DatabaseSync(DB_FILE);
 
 db.exec(`
   CREATE TABLE IF NOT EXISTS users (
@@ -145,7 +150,7 @@ function backupDatabase() {
     const dir = path.join(DATA_DIR, 'backups');
     fs.mkdirSync(dir, { recursive: true });
     const dest = path.join(dir, `condogestor-${new Date().toISOString().slice(0, 10)}.db`);
-    fs.copyFileSync(path.join(DATA_DIR, 'condogestor.db'), dest);
+    fs.copyFileSync(DB_FILE, dest);
     const antigos = fs.readdirSync(dir).filter((f) => f.endsWith('.db')).sort().reverse().slice(7);
     for (const f of antigos) fs.unlinkSync(path.join(dir, f));
     console.log(`Backup do banco criado: ${path.basename(dest)}`);
@@ -178,7 +183,7 @@ const clientIp = (req: Request) => String(req.ip || req.headers['x-forwarded-for
 
 const app = express();
 app.use(cors());
-app.use(express.json({ limit: '8mb' }));
+app.use(express.json({ limit: '30mb' }));
 app.use((_req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('X-Frame-Options', 'DENY');
@@ -561,6 +566,174 @@ app.delete('/api/users/:id', auth, soAdmin, (req: AuthedRequest, res) => {
   db.prepare('DELETE FROM users WHERE id = ?').run(id);
   addAudit(req.user!, req.condoId ?? req.user!.condoId, 'Excluiu conta de usuário', id);
   res.status(204).end();
+});
+
+// Backup e restauração de um condomínio (somente administradores).
+// No plano gratuito do Render o SQLite é efêmero; o JSON exportado permite recuperar os dados depois.
+const BACKUP_APP = 'CondoGestor';
+const BACKUP_VERSION = 1;
+const ROLES_VALIDAS: Role[] = ['sindico', 'morador', 'porteiro', 'prestador', 'admin'];
+
+interface BackupUsuario {
+  email: string;
+  name: string;
+  role: Role;
+  kind?: string;
+  unit?: string;
+  block?: string;
+  active: boolean;
+  passwordHash?: string;
+  twoFactorSecret?: string;
+  twoFactorEnabled?: boolean;
+}
+
+function gerarSnapshotCondominio(condoId: string) {
+  const collections: Record<string, unknown[]> = {};
+  let totalRegistros = 0;
+  for (const collection of COLLECTIONS) {
+    const linhas = db.prepare('SELECT data FROM records WHERE condo_id = ? AND collection = ? ORDER BY id')
+      .all(condoId, collection) as { data: string }[];
+    collections[collection] = linhas.map((l) => JSON.parse(l.data) as unknown);
+    totalRegistros += linhas.length;
+  }
+  const usuarios = db.prepare(`SELECT email, name, role, kind, unit, block, active, password_hash, two_factor_secret, two_factor_enabled
+    FROM users WHERE condo_id = ? ORDER BY email`).all(condoId) as Record<string, string | number | null>[];
+  const users: BackupUsuario[] = usuarios.map((u) => ({
+    email: String(u.email), name: String(u.name), role: u.role as Role,
+    ...(u.kind ? { kind: String(u.kind) } : {}),
+    ...(u.unit ? { unit: String(u.unit) } : {}),
+    ...(u.block ? { block: String(u.block) } : {}),
+    active: Number(u.active) === 1,
+    ...(u.password_hash ? { passwordHash: String(u.password_hash) } : {}),
+    ...(u.two_factor_secret ? { twoFactorSecret: String(u.two_factor_secret) } : {}),
+    twoFactorEnabled: Number(u.two_factor_enabled) === 1,
+  }));
+  return {
+    app: BACKUP_APP,
+    version: BACKUP_VERSION,
+    exportedAt: new Date().toISOString(),
+    condoId,
+    condominio: condominios.find((c) => c.id === condoId) ?? null,
+    totalRegistros,
+    collections,
+    users,
+  };
+}
+
+app.get('/api/admin/backup', auth, soAdmin, (req: AuthedRequest, res) => {
+  const condoId = req.condoId ?? req.user!.condoId;
+  const snapshot = gerarSnapshotCondominio(condoId);
+  addAudit(req.user!, condoId, 'Exportou backup do condomínio', `${snapshot.totalRegistros} registros · ${snapshot.users.length} usuários`);
+  res.json(snapshot);
+});
+
+app.post('/api/admin/restore', auth, soAdmin, (req: AuthedRequest, res) => {
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  if (body.app !== BACKUP_APP || body.version !== BACKUP_VERSION) {
+    return res.status(400).json({ error: 'Arquivo de backup inválido ou de versão incompatível.' });
+  }
+  const condoId = typeof body.condoId === 'string' && body.condoId.trim()
+    ? body.condoId.trim()
+    : (req.condoId ?? req.user!.condoId);
+  if (!condominios.some((c) => c.id === condoId)) {
+    return res.status(400).json({ error: 'O condomínio do backup não existe nesta instalação.' });
+  }
+  const collections = body.collections;
+  if (!collections || typeof collections !== 'object' || Array.isArray(collections)) {
+    return res.status(400).json({ error: 'Backup sem registros para restaurar.' });
+  }
+  const porColecao: { collection: string; id: string; data: string }[] = [];
+  const resumo: Record<string, number> = {};
+  for (const [collection, itens] of Object.entries(collections as Record<string, unknown>)) {
+    if (!COLLECTIONS.includes(collection as keyof typeof seed)) {
+      return res.status(400).json({ error: `Coleção desconhecida no backup: ${collection}.` });
+    }
+    if (!Array.isArray(itens)) {
+      return res.status(400).json({ error: `Coleção inválida no backup: ${collection}.` });
+    }
+    resumo[collection] = itens.length;
+    for (const item of itens) {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) {
+        return res.status(400).json({ error: `Registro inválido em ${collection}.` });
+      }
+      const id = (item as { id?: unknown }).id;
+      if (typeof id !== 'string' || !id.trim()) {
+        return res.status(400).json({ error: `Registro sem identificador em ${collection}.` });
+      }
+      porColecao.push({ collection, id, data: JSON.stringify(item) });
+    }
+  }
+  const usuariosBrutos = body.users === undefined ? [] : body.users;
+  if (!Array.isArray(usuariosBrutos)) {
+    return res.status(400).json({ error: 'Lista de usuários inválida no backup.' });
+  }
+  const usuarios: BackupUsuario[] = [];
+  for (const bruto of usuariosBrutos) {
+    if (!bruto || typeof bruto !== 'object' || Array.isArray(bruto)) {
+      return res.status(400).json({ error: 'Usuário inválido no backup.' });
+    }
+    const u = bruto as Record<string, unknown>;
+    const email = typeof u.email === 'string' ? u.email.trim().toLowerCase() : '';
+    const name = typeof u.name === 'string' ? u.name.trim() : '';
+    const role = u.role as Role;
+    if (!email || !email.includes('@') || !name || !ROLES_VALIDAS.includes(role)) {
+      return res.status(400).json({ error: 'Usuário com dados inválidos no backup.' });
+    }
+    if (u.passwordHash !== undefined && typeof u.passwordHash !== 'string') {
+      return res.status(400).json({ error: 'Usuário com senha inválida no backup.' });
+    }
+    usuarios.push({
+      email, name, role,
+      ...(typeof u.kind === 'string' && u.kind ? { kind: u.kind } : {}),
+      ...(typeof u.unit === 'string' && u.unit ? { unit: u.unit } : {}),
+      ...(typeof u.block === 'string' && u.block ? { block: u.block } : {}),
+      active: u.active !== false,
+      ...(typeof u.passwordHash === 'string' && u.passwordHash ? { passwordHash: u.passwordHash } : {}),
+      ...(typeof u.twoFactorSecret === 'string' && u.twoFactorSecret ? { twoFactorSecret: u.twoFactorSecret } : {}),
+      twoFactorEnabled: u.twoFactorEnabled === true,
+    });
+  }
+
+  try {
+    db.exec('BEGIN');
+    for (const collection of Object.keys(resumo)) {
+      db.prepare('DELETE FROM records WHERE condo_id = ? AND collection = ?').run(condoId, collection);
+    }
+    const inserirRegistro = db.prepare('INSERT OR REPLACE INTO records (collection, id, condo_id, data) VALUES (?, ?, ?, ?)');
+    for (const registro of porColecao) inserirRegistro.run(registro.collection, registro.id, condoId, registro.data);
+
+    const buscarUsuario = db.prepare('SELECT id FROM users WHERE email = ?');
+    const inserirUsuario = db.prepare(`INSERT INTO users
+      (id, email, name, role, kind, unit, block, condo_id, password_hash, active, two_factor_secret, two_factor_enabled)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+    const atualizarUsuario = db.prepare(`UPDATE users SET name = ?, role = ?, kind = ?, unit = ?, block = ?,
+      condo_id = ?, active = ?, password_hash = COALESCE(?, password_hash),
+      two_factor_secret = COALESCE(?, two_factor_secret), two_factor_enabled = ? WHERE id = ?`);
+    const emailAtual = req.user!.email?.toLowerCase();
+    let usuariosRestaurados = 0;
+    let indice = 0;
+    for (const u of usuarios) {
+      if (emailAtual && u.email === emailAtual) continue;
+      indice += 1;
+      const existente = buscarUsuario.get(u.email) as { id: string } | undefined;
+      if (existente) {
+        atualizarUsuario.run(u.name, u.role, u.kind ?? null, u.unit ?? null, u.block ?? null, condoId,
+          u.active ? 1 : 0, u.passwordHash ?? null, u.twoFactorSecret ?? null, u.twoFactorEnabled ? 1 : 0, existente.id);
+      } else {
+        inserirUsuario.run(`u-${Date.now()}-${indice}-${Math.random().toString(36).slice(2, 7)}`,
+          u.email, u.name, u.role, u.kind ?? null, u.unit ?? null, u.block ?? null, condoId,
+          u.passwordHash ?? bcrypt.hashSync('123456', 10), u.active ? 1 : 0,
+          u.twoFactorSecret ?? null, u.twoFactorEnabled ? 1 : 0);
+      }
+      usuariosRestaurados += 1;
+    }
+    db.exec('COMMIT');
+    addAudit(req.user!, condoId, 'Restaurou backup do condomínio', `${porColecao.length} registros · ${usuariosRestaurados} usuários`);
+    res.json({ ok: true, condoId, registros: porColecao.length, colecoes: resumo, usuarios: usuariosRestaurados });
+  } catch (e) {
+    try { db.exec('ROLLBACK'); } catch { /* transação já encerrada */ }
+    throw e;
+  }
 });
 
 // LGPD: exportação e solicitação de exclusão dos dados do titular.

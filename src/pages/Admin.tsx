@@ -1,9 +1,9 @@
-import { useState } from 'react';
+import { useRef, useState, type ChangeEvent } from 'react';
 import {
   Accessibility, Bell, Building, CheckCircle2, Cloud, CreditCard, Database,
   Download, Fingerprint, Globe, History, KeyRound, LayoutGrid, LifeBuoy, LockKeyhole,
   MapPin, Palette, Plus, Save, ScanLine, Settings, Shield, ShieldCheck, Smartphone,
-  Sun, Timer, UserPlus, Users, WifiOff, type LucideIcon,
+  Sun, Timer, Upload, UserPlus, Users, WifiOff, type LucideIcon,
 } from 'lucide-react';
 import { accounts, condo, condominios } from '../data';
 import { useApp } from '../store';
@@ -64,8 +64,36 @@ const PLANOS = [
 ];
 
 export function AdminPage() {
-  const { state, log, notify, update, activeCondoId, setActiveCondo, createUser, updateUser, deleteUser } = useApp();
+  const { state, log, notify, update, activeCondoId, setActiveCondo, createUser, updateUser, deleteUser, exportCondoBackup, restoreCondoBackup } = useApp();
   const [novoUsuario, setNovoUsuario] = useState(false);
+  const inputBackup = useRef<HTMLInputElement>(null);
+  const [backupPendente, setBackupPendente] = useState<{ nome: string; info: string; snapshot: unknown } | null>(null);
+  const condominioAtual = condominios.find((c) => c.id === (activeCondoId ?? 'c-1'));
+
+  const lerBackup = async (e: ChangeEvent<HTMLInputElement>) => {
+    const arquivo = e.target.files?.[0];
+    e.target.value = '';
+    if (!arquivo) return;
+    try {
+      const dados = JSON.parse(await arquivo.text()) as {
+        app?: string; version?: number; condoId?: string; exportedAt?: string;
+        collections?: Record<string, unknown[]>; users?: unknown[]; condominio?: { nome?: string } | null;
+      };
+      if (dados.app !== 'CondoGestor' || dados.version !== 1 || !dados.collections || typeof dados.collections !== 'object') {
+        notify('Arquivo inválido. Selecione um backup gerado pelo CondoGestor.', 'error');
+        return;
+      }
+      const total = Object.values(dados.collections).reduce((soma, itens) => soma + (Array.isArray(itens) ? itens.length : 0), 0);
+      const exportado = dados.exportedAt ? new Date(dados.exportedAt).toLocaleString('pt-BR') : 'data não informada';
+      setBackupPendente({
+        nome: arquivo.name,
+        info: `${dados.condominio?.nome ?? dados.condoId ?? 'Condomínio'} · ${total} registros · ${Array.isArray(dados.users) ? dados.users.length : 0} usuários · exportado em ${exportado}`,
+        snapshot: dados,
+      });
+    } catch {
+      notify('Não foi possível ler o arquivo. Verifique se é um JSON válido.', 'error');
+    }
+  };
   const [formUsuario, setFormUsuario] = useState({ name: '', email: '', password: '123456', role: 'sindico' as User['role'], condoId: 'c-1' });
   const configCobranca = state.settings.find((s) => s.id === 'config');
   const [cobranca, setCobranca] = useState(configCobranca?.cobrancaReservas ?? false);
@@ -166,6 +194,20 @@ export function AdminPage() {
         </div>
       </div>
 
+      <Card className="p-5">
+        <SectionTitle title="Backup e restauração" action={<Badge tone="blue">{condominioAtual?.nome ?? 'Condomínio'}</Badge>} />
+        <p className="mb-4 max-w-3xl text-xs leading-relaxed text-slate-500">
+          Exporta todos os registros e contas do condomínio atual em um arquivo JSON. Use para guardar uma cópia ou
+          recuperar os dados após reinícios do banco no plano gratuito do Render. O arquivo contém dados pessoais e
+          hashes de senha: armazene-o em local seguro.
+        </p>
+        <div className="flex flex-wrap gap-2">
+          <Button icon={<Download size={16} />} onClick={() => { void exportCondoBackup(); }}>Baixar backup (JSON)</Button>
+          <Button variant="secondary" icon={<Upload size={16} />} onClick={() => inputBackup.current?.click()}>Restaurar backup</Button>
+          <input ref={inputBackup} type="file" accept="application/json,.json" className="hidden" onChange={lerBackup} />
+        </div>
+      </Card>
+
       <div className="grid gap-4 lg:grid-cols-2">
         <Card className="p-4">
           <SectionTitle title="Usuários e contas" action={<Button size="sm" icon={<UserPlus size={14} />} onClick={() => setNovoUsuario(true)}>Novo usuário</Button>} />
@@ -254,6 +296,26 @@ export function AdminPage() {
             <input className={inputClass} value={formUsuario.password} onChange={(e) => setFormUsuario({ ...formUsuario, password: e.target.value })} />
           </Field>
         </div>
+      </Modal>
+
+      <Modal
+        open={!!backupPendente}
+        onClose={() => setBackupPendente(null)}
+        title="Restaurar backup do condomínio"
+        subtitle="Os dados atuais do condomínio serão substituídos pelos do arquivo."
+        footer={<><Button variant="secondary" onClick={() => setBackupPendente(null)}>Cancelar</Button><Button variant="danger" onClick={async () => { if (!backupPendente) return; const resultado = await restoreCondoBackup(backupPendente.snapshot); if (resultado.ok) setBackupPendente(null); }}>Restaurar dados</Button></>}
+      >
+        {backupPendente && (
+          <div className="space-y-3 text-sm leading-relaxed text-slate-600">
+            <p className="rounded-xl bg-slate-50 p-3 text-xs text-slate-600">
+              <span className="font-semibold text-slate-800">{backupPendente.nome}</span><br />{backupPendente.info}
+            </p>
+            <p>
+              A restauração substitui os registros das coleções presentes no arquivo e atualiza as contas de usuário
+              listadas. A ação fica registrada na auditoria.
+            </p>
+          </div>
+        )}
       </Modal>
     </div>
   );
