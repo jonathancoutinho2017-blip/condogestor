@@ -1,0 +1,40 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    name: Build e testes
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    env:
+      DEMO_KEY: CondoGestor-2026-MC
+      JWT_SECRET: ci-secret-nao-usar-em-producao
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Node 22.16
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22.16.0'
+          cache: npm
+
+      - name: Instalar pacotes
+        run: npm ci
+
+      - name: Verificar tipos e build
+        run: npm run build
+
+      - name: Testes de integração e unidade
+        run: npm test

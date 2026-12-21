@@ -117,7 +117,8 @@ cd android
 ## Qualidade
 
 - `npm run build` passa com TypeScript estrito no frontend e no servidor.
-- `npm test` sobe a API com um banco temporário e roda 7 testes de integração (saúde/chave, permissões por perfil, QR com limite de usos, backup restrito ao admin, restauração/isolamento entre condomínios, restauração de usuário desativado e LGPD).
+- `npm test` roda **15 testes**: 7 de integração da API com banco temporário (saúde/chave, permissões por perfil, QR com limite de usos, backup restrito ao admin, restauração/isolamento entre condomínios, restauração de usuário desativado e LGPD) e 8 unitários da IA local (classificação de ocorrências, resumos financeiro/auditoria, recorrências e aviso de privacidade).
+- CI no GitHub Actions (`.github/workflows/ci.yml`): a cada push na `main` e em pull requests, roda `npm ci`, `npm run build` e `npm test` no Node 22.16.
 - Lighthouse: **100/100/100** em Acessibilidade, Boas Práticas e SEO na tela de login, nos dashboards e nas rotas dos cinco perfis.
 
 ## Apresentação
@@ -129,7 +130,7 @@ cd android
 ## Próximos passos
 
 1. Recuperação de senha por e-mail (requer serviço de envio).
-2. Upload real de fotos e assinaturas digitais.
+2. Armazenamento de anexos em serviço de objetos (hoje fotos e assinaturas ficam no SQLite como data URL).
 3. Persistência das chaves VAPID em ambiente com disco permanente (o plano gratuito do Render reinicia o banco e exige nova inscrição; o backup manual do condomínio já está disponível em Administração) e fluxo formal de exclusão com prazos e comprovação.
-4. Empacotamento nativo Android/iOS via Capacitor.
+4. Publicação nas lojas e build iOS em macOS com Xcode.
 5. IA com modelo de linguagem remoto (pago): resumos mais elaborados, chatbot para o síndico e análise de atas — a ser avaliada em evolução futura, com chave apenas no servidor.
