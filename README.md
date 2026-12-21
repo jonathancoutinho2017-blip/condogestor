@@ -1,5 +1,7 @@
 # CondoGestor
 
+[![CI](https://github.com/jonathancoutinho2017-blip/condogestor/actions/workflows/ci.yml/badge.svg)](https://github.com/jonathancoutinho2017-blip/condogestor/actions/workflows/ci.yml)
+
 Aplicativo de gestão condominial full-stack: **React + TypeScript + Vite + Tailwind** no frontend e **Node + Express + SQLite + JWT** no backend.
 
 ## Como executar
