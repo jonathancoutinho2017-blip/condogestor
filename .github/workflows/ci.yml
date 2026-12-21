@@ -22,10 +22,10 @@ jobs:
       JWT_SECRET: ci-secret-nao-usar-em-producao
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Node 22.16
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v5
         with:
           node-version: '22.16.0'
           cache: npm
