@@ -131,6 +131,7 @@ cd android
 
 ## Próximos passos
 
+0. **Em fila (`FILA_DESENVOLVIMENTO.md`):** pagamentos via Pix e boleto — conta recebedora cadastrada pelo administrador, taxa condominial e reservas (à vista ou junto com a mensal) e fiscalização pelo síndico.
 1. Recuperação de senha por e-mail (requer serviço de envio).
 2. Armazenamento de anexos em serviço de objetos (hoje fotos e assinaturas ficam no SQLite como data URL).
 3. Persistência das chaves VAPID em ambiente com disco permanente (o plano gratuito do Render reinicia o banco e exige nova inscrição; o backup manual do condomínio já está disponível em Administração) e fluxo formal de exclusão com prazos e comprovação.
