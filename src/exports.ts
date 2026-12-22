@@ -1,8 +1,8 @@
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import * as XLSX from 'xlsx';
-import type { AuditEntry, Expense, Reservation } from './types';
-import { fmtBRL, fmtDate } from './utils';
+import type { AuditEntry, Charge, Expense, Reservation } from './types';
+import { fmtBRL, fmtCompetencia, fmtDate, situacaoCobranca } from './utils';
 
 const AZUL: [number, number, number] = [15, 27, 61];
 
@@ -75,6 +75,73 @@ export function exportarDespesasExcel(despesas: Expense[]) {
   const livro = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(livro, planilha, 'Despesas');
   XLSX.writeFile(livro, 'condogestor-despesas.xlsx');
+}
+
+const SITUACAO_COBRANCA: Record<string, string> = {
+  pendente: 'Pendente', pago: 'Pago', vencido: 'Vencido', cancelado: 'Cancelado',
+};
+const FORMA_PAGAMENTO: Record<string, string> = {
+  pix: 'Pix', dinheiro: 'Dinheiro', transferencia: 'Transferência', outro: 'Outro',
+};
+
+export function exportarPagamentosPDF(
+  cobrancas: Charge[],
+  resumo: { emitido: number; recebido: number; emAberto: number; vencido: number },
+) {
+  const doc = new jsPDF({ unit: 'mm', format: 'a4' });
+  cabecalho(doc, 'Relação de Pagamentos', `CondoGestor · ${cobrancas.length} cobrança(s) · Gerado em ${new Date().toLocaleDateString('pt-BR')}`);
+  doc.setFontSize(10);
+  doc.setFont('helvetica', 'bold');
+  doc.text('Resumo', 14, 40);
+  doc.setFont('helvetica', 'normal');
+  [
+    `Total emitido: ${fmtBRL(resumo.emitido)}`,
+    `Total recebido: ${fmtBRL(resumo.recebido)}`,
+    `Em aberto: ${fmtBRL(resumo.emAberto)}`,
+    `Vencido: ${fmtBRL(resumo.vencido)}`,
+  ].forEach((linha, i) => doc.text(linha, 14, 47 + i * 6));
+
+  autoTable(doc, {
+    startY: 74,
+    head: [['Unidade', 'Competência', 'Descrição', 'Vencimento', 'Situação', 'Forma', 'Valor']],
+    body: cobrancas.map((c) => [
+      c.unidade,
+      fmtCompetencia(c.competencia),
+      c.descricao,
+      fmtDate(c.vencimento),
+      SITUACAO_COBRANCA[situacaoCobranca(c)] ?? c.status,
+      c.formaPagamento ? FORMA_PAGAMENTO[c.formaPagamento] ?? c.formaPagamento : '—',
+      fmtBRL(c.valor),
+    ]),
+    theme: 'grid',
+    headStyles: { fillColor: AZUL, textColor: 255, fontSize: 8 },
+    bodyStyles: { fontSize: 7.5 },
+    columnStyles: { 6: { halign: 'right' } },
+    margin: { left: 10, right: 10 },
+  });
+  rodape(doc);
+  doc.save('condogestor-pagamentos.pdf');
+}
+
+export function exportarPagamentosExcel(cobrancas: Charge[]) {
+  const linhas = cobrancas.map((c) => ({
+    Unidade: c.unidade,
+    Competencia: c.competencia,
+    Tipo: c.tipo === 'taxa' ? 'Mensal' : 'Reserva',
+    Descricao: c.descricao,
+    Vencimento: fmtDate(c.vencimento),
+    Situacao: SITUACAO_COBRANCA[situacaoCobranca(c)] ?? c.status,
+    FormaPagamento: c.formaPagamento ? FORMA_PAGAMENTO[c.formaPagamento] ?? c.formaPagamento : '',
+    Valor: c.valor,
+    PagoEm: c.pagoEm ? new Date(c.pagoEm).toLocaleString('pt-BR') : '',
+    ConfirmadoPor: c.confirmadoPor ?? '',
+    Observacao: c.observacao ?? '',
+  }));
+  const planilha = XLSX.utils.json_to_sheet(linhas);
+  planilha['!cols'] = [{ wch: 10 }, { wch: 12 }, { wch: 10 }, { wch: 36 }, { wch: 14 }, { wch: 12 }, { wch: 14 }, { wch: 12 }, { wch: 18 }, { wch: 22 }, { wch: 30 }];
+  const livro = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(livro, planilha, 'Pagamentos');
+  XLSX.writeFile(livro, 'condogestor-pagamentos.xlsx');
 }
 
 export function exportarAuditoriaPDF(audit: AuditEntry[]) {

@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { seed } from './data';
-import type { AppState, Attachment, AuditEntry, Invite, Item, ListKey, Movement, QueueItem, Session, User } from './types';
+import type { AppState, Attachment, AuditEntry, Charge, ChargePix, GenerateChargesResult, Invite, Item, ListKey, Movement, QueueItem, Session, Setting, User } from './types';
 import { nowTime, todayISO, uid } from './utils';
 
 const STATE_KEY = 'condogestor.state.v1';
@@ -57,6 +57,12 @@ interface StoreValue {
   requestDataDeletion: () => Promise<boolean>;
   exportCondoBackup: () => Promise<boolean>;
   restoreCondoBackup: (snapshot: unknown) => Promise<{ ok: boolean; registros?: number; usuarios?: number }>;
+  savePaymentSettings: (data: Partial<Setting>) => Promise<boolean>;
+  generateCharges: (competencia: string) => Promise<GenerateChargesResult | null>;
+  chargeReservation: (reservationId: string) => Promise<Charge | null>;
+  confirmCharge: (id: string, data?: { observacao?: string; formaPagamento?: string }) => Promise<boolean>;
+  cancelCharge: (id: string) => Promise<boolean>;
+  fetchChargePix: (id: string) => Promise<ChargePix | null>;
   login: (email: string, password: string) => Promise<{ ok: boolean; twoFactorRequired?: boolean }>;
   verifyTwoFactor: (code: string) => Promise<boolean>;
   setupTwoFactor: () => Promise<{ secret: string; uri: string } | null>;
@@ -611,6 +617,83 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     if (navigator.onLine) runSequential(() => api('/audit', { method: 'POST', body: JSON.stringify({ acao, detalhe }) }));
   }, [state.session, runSequential]);
 
+  const savePaymentSettings = useCallback(async (data: Partial<Setting>) => {
+    try {
+      await api('/payments/settings', { method: 'PUT', body: JSON.stringify(data) });
+      await refresh();
+      notify('Configuração de pagamentos salva.');
+      return true;
+    } catch (e) {
+      fail(e);
+      return false;
+    }
+  }, [refresh, notify, fail]);
+
+  const generateCharges = useCallback(async (competencia: string) => {
+    try {
+      const result = await api<GenerateChargesResult>('/payments/charges/generate', { method: 'POST', body: JSON.stringify({ competencia }) });
+      await refresh();
+      notify(
+        result.criadas.length ? `${result.criadas.length} cobrança(s) gerada(s) para ${result.competencia}.` : 'Nenhuma nova cobrança gerada.',
+        result.criadas.length ? 'success' : 'info',
+      );
+      return result;
+    } catch (e) {
+      fail(e);
+      return null;
+    }
+  }, [refresh, notify, fail]);
+
+  const chargeReservation = useCallback(async (reservationId: string) => {
+    try {
+      // Garante que o POST da reserva (enfileirado em add) termine antes de gerar a cobrança.
+      await chainRef.current.catch(() => undefined);
+      const charge = await api<Charge & { existente?: boolean }>(`/payments/reservations/${encodeURIComponent(reservationId)}/charge`, { method: 'POST' });
+      await refresh();
+      notify(
+        charge.existente ? 'Esta reserva já possui uma cobrança em aberto.' : 'Cobrança da reserva gerada. Pague na tela Pagamentos.',
+        charge.existente ? 'info' : 'success',
+      );
+      return charge;
+    } catch (e) {
+      fail(e);
+      return null;
+    }
+  }, [refresh, notify, fail]);
+
+  const confirmCharge = useCallback(async (id: string, data?: { observacao?: string; formaPagamento?: string }) => {
+    try {
+      await api(`/payments/charges/${encodeURIComponent(id)}/confirm`, { method: 'POST', body: JSON.stringify(data ?? {}) });
+      await refresh();
+      notify('Pagamento confirmado e registrado na auditoria.');
+      return true;
+    } catch (e) {
+      fail(e);
+      return false;
+    }
+  }, [refresh, notify, fail]);
+
+  const cancelCharge = useCallback(async (id: string) => {
+    try {
+      await api(`/payments/charges/${encodeURIComponent(id)}/cancel`, { method: 'POST' });
+      await refresh();
+      notify('Cobrança cancelada.');
+      return true;
+    } catch (e) {
+      fail(e);
+      return false;
+    }
+  }, [refresh, notify, fail]);
+
+  const fetchChargePix = useCallback(async (id: string) => {
+    try {
+      return await api<ChargePix>(`/payments/charges/${encodeURIComponent(id)}/pix`);
+    } catch (e) {
+      fail(e);
+      return null;
+    }
+  }, [fail]);
+
   const sync = useCallback(async () => {
     if (!navigator.onLine) {
       notify('Sem conexão. Aguarde a internet para sincronizar.', 'error');
@@ -649,8 +732,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   }, [online]);
 
   const value = useMemo<StoreValue>(
-    () => ({ state, session: state.session, online, busy, syncing, demoRequired, demoKey, configLoading, twoFactorEnabled, activeCondoId, vapidPublicKey, pushEnabled, toasts, setDemoKey, setActiveCondo, createUser, updateUser, deleteUser, changePassword, subscribePush, unsubscribePush, sendTestPush, exportMyData, requestDataDeletion, exportCondoBackup, restoreCondoBackup, login, verifyTwoFactor, setupTwoFactor, enableTwoFactor, disableTwoFactor, logout, validateInvite, uploadFiles, saveSignature, add, update, remove, log, notify, sync, refresh, dismissToast }),
-    [state, online, busy, syncing, demoRequired, demoKey, configLoading, twoFactorEnabled, activeCondoId, vapidPublicKey, pushEnabled, toasts, setDemoKey, setActiveCondo, createUser, updateUser, deleteUser, changePassword, subscribePush, unsubscribePush, sendTestPush, exportMyData, requestDataDeletion, exportCondoBackup, restoreCondoBackup, login, verifyTwoFactor, setupTwoFactor, enableTwoFactor, disableTwoFactor, logout, validateInvite, uploadFiles, saveSignature, add, update, remove, log, notify, sync, refresh, dismissToast],
+    () => ({ state, session: state.session, online, busy, syncing, demoRequired, demoKey, configLoading, twoFactorEnabled, activeCondoId, vapidPublicKey, pushEnabled, toasts, setDemoKey, setActiveCondo, createUser, updateUser, deleteUser, changePassword, subscribePush, unsubscribePush, sendTestPush, exportMyData, requestDataDeletion, exportCondoBackup, restoreCondoBackup, savePaymentSettings, generateCharges, chargeReservation, confirmCharge, cancelCharge, fetchChargePix, login, verifyTwoFactor, setupTwoFactor, enableTwoFactor, disableTwoFactor, logout, validateInvite, uploadFiles, saveSignature, add, update, remove, log, notify, sync, refresh, dismissToast }),
+    [state, online, busy, syncing, demoRequired, demoKey, configLoading, twoFactorEnabled, activeCondoId, vapidPublicKey, pushEnabled, toasts, setDemoKey, setActiveCondo, createUser, updateUser, deleteUser, changePassword, subscribePush, unsubscribePush, sendTestPush, exportMyData, requestDataDeletion, exportCondoBackup, restoreCondoBackup, savePaymentSettings, generateCharges, chargeReservation, confirmCharge, cancelCharge, fetchChargePix, login, verifyTwoFactor, setupTwoFactor, enableTwoFactor, disableTwoFactor, logout, validateInvite, uploadFiles, saveSignature, add, update, remove, log, notify, sync, refresh, dismissToast],
   );
 
   return <StoreContext.Provider value={value}>{children}</StoreContext.Provider>;

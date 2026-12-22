@@ -4,8 +4,9 @@ Itens solicitados e ainda não iniciados, em ordem de prioridade. Cada item só 
 
 ## Item 1 — Pagamentos via Pix e boleto (taxa condominial e reservas)
 
-- **Status:** em fila (posição 1) — não iniciado
+- **Status:** **Fase 1 concluída em 22/12/2026** (Pix estático + baixa manual, sem custo). **Fase 2 em fila** (boleto registrado + Pix automático) — aguarda contratação de PSP/banco e credenciais.
 - **Solicitado em:** 21/12/2026
+- **Fase 1 entregue em:** 22/12/2026 (ver `RETOMADA.md`, item 23)
 - **Prioridade:** alta (impacta receita e inadimplência)
 - **Resumo da solicitação:** implementar pagamento via Pix e boleto dentro do app. O administrador cadastra os dados da conta que receberá os pagamentos da taxa de condomínio e das áreas reservadas. O morador pode pagar a taxa da área reservada à vista ou junto com a taxa mensal do condomínio. O síndico fiscaliza os pagamentos.
 
@@ -65,18 +66,29 @@ Itens solicitados e ainda não iniciados, em ordem de prioridade. Cada item só 
 
 ### Critérios de aceite
 
-- [ ] Administrador cadastra e edita conta recebedora, chave Pix, valor/dia da taxa condominial; morador, síndico, porteiro e prestador recebem 403.
-- [ ] Alterações de configuração e confirmações manuais ficam na auditoria.
-- [ ] Cobrança mensal é gerada por unidade/competência e aparece para o morador correto.
-- [ ] Reserva permite escolher “à vista” ou “junto com a mensal”; a opção “mensal” entra na próxima cobrança da unidade e não gera cobrança duplicada.
-- [ ] Pix estático (QR + copia e cola) é gerado com os dados da conta cadastrada e validado em teste.
-- [ ] Síndico confirma pagamento manualmente e o status muda para pago; Financeiro e inadimplência refletem o recebimento.
-- [ ] Painel de fiscalização mostra totais e filtros por unidade, competência, tipo e status.
+- [x] Administrador cadastra e edita conta recebedora, chave Pix, valor/dia da taxa condominial; morador, síndico, porteiro e prestador recebem 403.
+- [x] Alterações de configuração e confirmações manuais ficam na auditoria.
+- [x] Cobrança mensal é gerada por unidade/competência e aparece para o morador correto.
+- [x] Reserva permite escolher “à vista” ou “junto com a mensal”; a opção “mensal” entra na próxima cobrança da unidade e não gera cobrança duplicada.
+- [x] Pix estático (QR + copia e cola) é gerado com os dados da conta cadastrada e validado em teste.
+- [x] Síndico confirma pagamento manualmente e o status muda para pago; Financeiro e inadimplência refletem o recebimento.
+- [x] Painel de fiscalização mostra totais e filtros por unidade, competência, tipo e status.
 - [ ] Com PSP integrado (Fase 2): boleto e Pix dinâmico são emitidos, webhook validado e idempotente confirma a baixa automaticamente.
-- [ ] Isolamento entre condomínios validado (cobrança de c-1 não aparece em c-2).
-- [ ] Testes automatizados de integração e unidade cobrindo permissões, escolha da reserva, baixa manual, webhook e totais; CI verde.
+- [x] Isolamento entre condomínios validado (cobrança de c-1 não aparece em c-2).
+- [x] Testes automatizados de integração e unidade cobrindo permissões, escolha da reserva, baixa manual, webhook e totais; CI verde. *(Fase 1: 7 testes de integração de pagamentos + 4 unitários de Pix; o teste de webhook entra com a Fase 2.)*
 
-### Pontos em aberto para decidir antes de iniciar
+### Decisões tomadas na Fase 1 (22/12/2026)
+
+- Configuração de pagamentos fica em `settings/config` (estendida), não em coleção separada; `charges` é a nova coleção. O CRUD genérico não pode alterar `settings` nem `charges` (validação dedicada nas rotas de pagamentos).
+- Status armazenado da cobrança: `pendente | pago | cancelado`; `vencido` é derivado da data de vencimento (`situacaoCobranca`).
+- Geração mensal: `POST /api/payments/charges/generate` com `{ competencia }`; ignora unidades que já têm cobrança mensal não cancelada na competência; reservas com `cobrancaModo: 'mensal'` entram na cobrança da unidade e recebem `cobrancaId`.
+- Cobrança à vista da reserva: `POST /api/payments/reservations/:id/charge`; idempotente (retorna a existente com `existente: true`); vencimento em até 3 dias (ou na data da reserva, se antes).
+- Baixa manual: `POST /api/payments/charges/:id/confirm` com `{ formaPagamento?, observacao? }` (síndico/admin); quita a reserva vinculada e registra auditoria. Cancelamento: `POST /api/payments/charges/:id/cancel` desvincula reservas e libera nova cobrança.
+- Pix: BR Code EMV estático gerado no servidor (`src/pix.ts`) com CRC16-CCITT-FALSE, valor, recebedor, cidade e chave normalizada por tipo; chave é dado cadastral do condomínio, não credencial de provedor.
+- Preferências de reserva do morador (cobrança à vista ou mensal) são decididas no app; o servidor força `status: 'pendente'` e `pagamentoStatus: 'pendente'` em reservas criadas por morador e só permite ao morador cancelar a própria reserva.
+- A Fase 2 continua bloqueada até a definição do PSP/banco e das credenciais (somente em variáveis de ambiente do servidor).
+
+### Pontos em aberto para a Fase 2
 
 - Qual provedor/banco será usado para boleto e Pix dinâmico (e quem absorve as tarifas).
 - Regras de multa/juros por atraso, vencimento em fim de semana e cancelamento de reserva já paga.

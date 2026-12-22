@@ -14,6 +14,7 @@ import { ConvitesPage, EmergenciasPage, EncomendasPage, MovimentacoesPage, Porta
 import { PrestadorPage } from './pages/Prestador';
 import { DocumentosPage, FuncionariosPage, MoradoresPage, UnidadesPage } from './pages/Cadastros';
 import { FinanceiroPage } from './pages/Financeiro';
+import { PagamentosPage } from './pages/Pagamentos';
 import { ManutencaoPage } from './pages/Manutencao';
 import { InteligenciaPage } from './pages/Inteligencia';
 import { AdminPage, ConfiguracoesPage, SegurancaPage } from './pages/Admin';
@@ -214,6 +215,7 @@ export default function App() {
     funcionarios: <FuncionariosPage />,
     documentos: <DocumentosPage />,
     financeiro: <FinanceiroPage />,
+    pagamentos: <PagamentosPage />,
     manutencao: <ManutencaoPage />,
     servicos: <PrestadorPage />,
     assembleias: <AssembleiasPage />,

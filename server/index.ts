@@ -8,8 +8,9 @@ import { DatabaseSync } from 'node:sqlite';
 import fs from 'node:fs';
 import path from 'node:path';
 import { accounts, condo, condominios, seed } from '../src/data';
-import type { Invite, Movement, Role } from '../src/types';
-import { nowTime, todayISO } from '../src/utils';
+import { gerarPixPayload } from '../src/pix';
+import type { Charge, ChargeItem, Invite, Movement, PixKeyType, Reservation, Role, Setting, Unit } from '../src/types';
+import { fmtBRL, nowTime, todayISO } from '../src/utils';
 
 const PORT = Number(process.env.PORT || 3001);
 const SECRET = process.env.JWT_SECRET || 'condogestor-desenvolvimento-troque-em-producao';
@@ -259,6 +260,8 @@ const perms: Record<string, { create: Role[]; update: Role[]; remove: Role[] }> 
   assemblies: { create: MANAGERS, update: [...MANAGERS, 'morador'], remove: MANAGERS },
   attachments: { create: ['sindico', 'morador', 'porteiro', 'prestador', 'admin'], update: MANAGERS, remove: [...MANAGERS, 'morador', 'porteiro'] },
   settings: { create: ['admin'], update: ['admin'], remove: ['admin'] },
+  // Cobranças só são criadas/alteradas pelas rotas /api/payments (com validação e auditoria).
+  charges: { create: [], update: [], remove: [] },
 };
 
 function can(collection: string, user: NonNullable<AuthedRequest['user']>, action: 'create' | 'update' | 'remove', existing?: Record<string, unknown>, patch?: Record<string, unknown>) {
@@ -268,7 +271,8 @@ function can(collection: string, user: NonNullable<AuthedRequest['user']>, actio
     if (collection === 'notices') return !!patch && Array.isArray(patch.lidaPor) && (patch.lidaPor as string[]).every((u) => u === user.id);
     if (collection === 'polls') return !!patch && !!patch.votos && Object.keys(patch.votos as object).every((k) => k === user.id);
     if (collection === 'reservations') {
-      return (patch?.status === 'cancelada' || patch?.pagamentoStatus === 'pago') && existing?.solicitante === user.name;
+      // O morador só pode cancelar a própria reserva; pagamento é confirmado pelo síndico/admin via cobrança.
+      return patch?.status === 'cancelada' && existing?.solicitante === user.name && Object.keys(patch ?? {}).every((k) => k === 'status');
     }
     if (collection === 'invites') return patch?.status === 'cancelado' && existing?.autor === user.name;
     if (collection === 'assemblies') return 'confirmados' in (patch ?? {});
@@ -283,6 +287,75 @@ function addAudit(user: { name: string; role: Role }, condoId: string, action: s
   const { date, time } = now();
   db.prepare('INSERT INTO audit (id, condo_id, user_name, role, action, detail, date, time) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
     .run(`${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, condoId, user.name, user.role, action, detail ?? null, date, time);
+}
+
+const ehGestor = (user: NonNullable<AuthedRequest['user']>) => user.role === 'sindico' || user.role === 'admin';
+const unidadeDoUsuario = (user: NonNullable<AuthedRequest['user']>) =>
+  user.block && user.unit ? `${user.block}-${user.unit}` : (user.unit ?? '');
+
+function lerColecao<T>(condoId: string, collection: string): T[] {
+  const rows = db.prepare('SELECT data FROM records WHERE condo_id = ? AND collection = ?').all(condoId, collection) as { data: string }[];
+  return rows.map((row) => JSON.parse(row.data) as T);
+}
+
+function lerConfig(condoId: string): Setting {
+  const row = db.prepare("SELECT data FROM records WHERE condo_id = ? AND collection = 'settings' AND id = 'config'")
+    .get(condoId) as { data: string } | undefined;
+  const padrao: Setting = {
+    id: 'config', cobrancaReservas: false, valores: {}, pagamentosAtivos: false,
+    recebedorNome: '', recebedorDocumento: '', pixTipo: 'aleatoria', pixChave: '',
+    cidade: 'Montes Claros', taxaCondominial: 0, diaVencimento: 10,
+  };
+  return row ? { ...padrao, ...(JSON.parse(row.data) as Setting) } : padrao;
+}
+
+function salvarConfig(condoId: string, config: Setting) {
+  insertRecord.run('settings', 'config', condoId, JSON.stringify(config));
+}
+
+function atualizarRegistro<T extends { id: string }>(condoId: string, collection: string, item: T) {
+  db.prepare('UPDATE records SET data = ? WHERE condo_id = ? AND collection = ? AND id = ?')
+    .run(JSON.stringify(item), condoId, collection, item.id);
+}
+
+function competenciaValida(valor: string) {
+  return /^\d{4}-(0[1-9]|1[0-2])$/.test(valor);
+}
+
+function vencimentoDaCompetencia(competencia: string, dia: number) {
+  const [ano, mes] = competencia.split('-').map(Number);
+  const ultimoDia = new Date(Date.UTC(ano, mes, 0)).getUTCDate();
+  const vencimento = Math.min(Math.max(1, Math.floor(dia) || 10), ultimoDia);
+  return `${competencia}-${String(vencimento).padStart(2, '0')}`;
+}
+
+function criarCobranca(condoId: string, dados: {
+  unidade: string;
+  competencia: string;
+  tipo: Charge['tipo'];
+  descricao: string;
+  valor: number;
+  vencimento: string;
+  itens: ChargeItem[];
+  reservaId?: string;
+}): Charge {
+  const charge: Charge = {
+    id: `cob-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    status: 'pendente',
+    criadoEm: new Date().toISOString(),
+    ...dados,
+  };
+  insertRecord.run('charges', charge.id, condoId, JSON.stringify(charge));
+  return charge;
+}
+
+function diasAFrente(dias: number) {
+  return new Date(Date.now() + dias * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+}
+
+function dataBR(iso: string) {
+  const [ano, mes, dia] = String(iso ?? '').split('-');
+  return ano && mes && dia ? `${dia}/${mes}/${ano}` : String(iso ?? '');
 }
 
 async function enviarPush(condoId: string, titulo: string, mensagem: string, url = '/') {
@@ -477,6 +550,11 @@ app.get('/api/state', auth, (req: AuthedRequest, res) => {
   for (const collection of COLLECTIONS) {
     const rows = db.prepare('SELECT data FROM records WHERE condo_id = ? AND collection = ?').all(req.condoId ?? user.condoId, collection) as { data: string }[];
     result[collection] = rows.map((r) => JSON.parse(r.data));
+  }
+  const charges = result.charges as Charge[] | undefined;
+  if (charges) {
+    if (user.role === 'morador') result.charges = charges.filter((c) => c.unidade === unidadeDoUsuario(user));
+    else if (!ehGestor(user)) result.charges = [];
   }
   const auditRows = db.prepare('SELECT * FROM audit WHERE condo_id = ? ORDER BY date DESC, time DESC LIMIT 200').all(req.condoId ?? user.condoId) as Record<string, string>[];
   result.audit = MANAGERS.includes(user.role)
@@ -784,13 +862,320 @@ app.post('/api/push/test', auth, async (req: AuthedRequest, res) => {
   res.json({ ok: true, enviados });
 });
 
+// ----- Pagamentos (Fase 1): conta recebedora, cobranças, Pix estático e baixa manual -----
+const PIX_TIPOS: PixKeyType[] = ['cpf', 'cnpj', 'email', 'telefone', 'aleatoria'];
+type FormaPagamento = NonNullable<Charge['formaPagamento']>;
+const FORMAS_PAGAMENTO: FormaPagamento[] = ['pix', 'dinheiro', 'transferencia', 'outro'];
+
+function normalizarChavePix(tipo: PixKeyType, bruta: string): { chave?: string; erro?: string } {
+  const valor = bruta.trim();
+  if (!valor) return { erro: 'Informe a chave Pix.' };
+  if (tipo === 'cpf' || tipo === 'cnpj') {
+    const digitos = valor.replace(/\D/g, '');
+    const esperado = tipo === 'cpf' ? 11 : 14;
+    if (digitos.length !== esperado) return { erro: tipo === 'cpf' ? 'CPF do Pix deve ter 11 dígitos.' : 'CNPJ do Pix deve ter 14 dígitos.' };
+    return { chave: digitos };
+  }
+  if (tipo === 'email') {
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(valor)) return { erro: 'E-mail do Pix inválido.' };
+    return { chave: valor.toLowerCase() };
+  }
+  if (tipo === 'telefone') {
+    const digitos = valor.replace(/\D/g, '');
+    if ((digitos.length === 12 || digitos.length === 13) && digitos.startsWith('55')) return { chave: `+${digitos}` };
+    if (digitos.length === 10 || digitos.length === 11) return { chave: `+55${digitos}` };
+    return { erro: 'Telefone do Pix inválido. Informe DDD + número.' };
+  }
+  if (!/^[A-Za-z0-9-]{16,77}$/.test(valor)) return { erro: 'Chave aleatória do Pix inválida.' };
+  return { chave: valor };
+}
+
+function situacaoCobranca(charge: Charge): 'pendente' | 'pago' | 'vencido' | 'cancelado' {
+  if (charge.status !== 'pendente') return charge.status;
+  return charge.vencimento < todayISO() ? 'vencido' : 'pendente';
+}
+
+app.get('/api/payments/settings', auth, soAdmin, (req: AuthedRequest, res) => {
+  res.json(lerConfig(req.condoId ?? req.user!.condoId));
+});
+
+app.put('/api/payments/settings', auth, soAdmin, (req: AuthedRequest, res) => {
+  const condoId = req.condoId ?? req.user!.condoId;
+  const atual = lerConfig(condoId);
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const pagamentosAtivos = body.pagamentosAtivos === undefined ? !!atual.pagamentosAtivos : !!body.pagamentosAtivos;
+  const cobrancaReservas = body.cobrancaReservas === undefined ? !!atual.cobrancaReservas : !!body.cobrancaReservas;
+  const recebedorNome = typeof body.recebedorNome === 'string' ? body.recebedorNome.trim().slice(0, 120) : (atual.recebedorNome ?? '');
+  const documento = typeof body.recebedorDocumento === 'string'
+    ? body.recebedorDocumento.replace(/\D/g, '')
+    : (atual.recebedorDocumento ?? '').replace(/\D/g, '');
+  const pixTipo = (PIX_TIPOS.includes(body.pixTipo as PixKeyType) ? body.pixTipo : (atual.pixTipo ?? 'aleatoria')) as PixKeyType;
+  const pixBruta = typeof body.pixChave === 'string' ? body.pixChave : (atual.pixChave ?? '');
+  const cidade = typeof body.cidade === 'string' ? body.cidade.trim().slice(0, 60) : (atual.cidade ?? '');
+  const taxaCondominial = body.taxaCondominial === undefined ? Number(atual.taxaCondominial ?? 0) : Number(body.taxaCondominial);
+  const diaVencimento = body.diaVencimento === undefined ? Number(atual.diaVencimento ?? 10) : Number(body.diaVencimento);
+  const valores: Record<string, number> = { ...(atual.valores ?? {}) };
+  if (body.valores && typeof body.valores === 'object' && !Array.isArray(body.valores)) {
+    for (const [area, valor] of Object.entries(body.valores as Record<string, unknown>)) {
+      const numero = Number(valor);
+      if (Number.isFinite(numero) && numero >= 0) valores[area] = Math.round(numero * 100) / 100;
+    }
+  }
+
+  if (documento && documento.length !== 11 && documento.length !== 14) {
+    return res.status(400).json({ error: 'CPF/CNPJ do recebedor deve ter 11 ou 14 dígitos.' });
+  }
+  if (!Number.isFinite(taxaCondominial) || taxaCondominial < 0) {
+    return res.status(400).json({ error: 'Informe um valor válido para a taxa condominial.' });
+  }
+  if (!Number.isInteger(diaVencimento) || diaVencimento < 1 || diaVencimento > 31) {
+    return res.status(400).json({ error: 'Dia de vencimento deve ser um número entre 1 e 31.' });
+  }
+  let pixChave = '';
+  if (pixBruta.trim()) {
+    const resultado = normalizarChavePix(pixTipo, pixBruta);
+    if (resultado.erro) return res.status(400).json({ error: resultado.erro });
+    pixChave = resultado.chave ?? '';
+  }
+  if (pagamentosAtivos) {
+    if (!recebedorNome) return res.status(400).json({ error: 'Informe o nome do recebedor para ativar os pagamentos.' });
+    if (!cidade) return res.status(400).json({ error: 'Informe a cidade do recebedor para ativar os pagamentos.' });
+    if (!pixChave) return res.status(400).json({ error: 'Informe a chave Pix para ativar os pagamentos.' });
+  }
+
+  const nova: Setting = {
+    ...atual,
+    cobrancaReservas,
+    valores,
+    pagamentosAtivos,
+    recebedorNome,
+    recebedorDocumento: documento,
+    pixTipo,
+    pixChave,
+    cidade,
+    taxaCondominial: Math.round(taxaCondominial * 100) / 100,
+    diaVencimento,
+  };
+  salvarConfig(condoId, nova);
+  addAudit(
+    req.user!, condoId, 'Atualizou configuração de pagamentos',
+    `${pagamentosAtivos ? 'Recebimento ativo' : 'Recebimento inativo'} · ${recebedorNome || 'sem recebedor'} · Pix ${pixTipo} · taxa ${fmtBRL(nova.taxaCondominial ?? 0)} · vencimento dia ${diaVencimento}`,
+  );
+  res.json(nova);
+});
+
+app.post('/api/payments/charges/generate', auth, (req: AuthedRequest, res) => {
+  const user = req.user!;
+  if (!ehGestor(user)) return res.status(403).json({ error: 'Apenas síndico ou administrador podem gerar cobranças.' });
+  const condoId = req.condoId ?? user.condoId;
+  const { competencia } = (req.body ?? {}) as { competencia?: string };
+  if (!competencia || !competenciaValida(competencia)) return res.status(400).json({ error: 'Informe a competência no formato AAAA-MM.' });
+  const config = lerConfig(condoId);
+  if (!config.pagamentosAtivos) return res.status(400).json({ error: 'Ative o recebimento de pagamentos antes de gerar cobranças.' });
+  if (!config.pixChave) return res.status(400).json({ error: 'Cadastre a chave Pix do condomínio antes de gerar cobranças.' });
+
+  const unidades = lerColecao<Unit>(condoId, 'units');
+  const reservas = lerColecao<Reservation>(condoId, 'reservations');
+  const existentes = lerColecao<Charge>(condoId, 'charges');
+  const vencimento = vencimentoDaCompetencia(competencia, config.diaVencimento ?? 10);
+  const criadas: Charge[] = [];
+  const ignoradas: string[] = [];
+
+  for (const unidade of unidades) {
+    const codigo = `${unidade.bloco}-${unidade.numero}`;
+    const jaEmitida = existentes.some((c) => c.tipo === 'taxa' && c.unidade === codigo && c.competencia === competencia && c.status !== 'cancelado')
+      || criadas.some((c) => c.unidade === codigo);
+    if (jaEmitida) { ignoradas.push(codigo); continue; }
+
+    const taxa = Number.isFinite(unidade.taxaCondominial) ? Number(unidade.taxaCondominial) : Number(config.taxaCondominial ?? 0);
+    const reservasDaUnidade = reservas.filter((r) => r.unidade === codigo && r.cobrancaModo === 'mensal'
+      && r.status !== 'cancelada' && r.pagamentoStatus !== 'pago' && !r.cobrancaId && Number(r.valor) > 0);
+    if (taxa <= 0 && reservasDaUnidade.length === 0) { ignoradas.push(codigo); continue; }
+
+    const itens: ChargeItem[] = [];
+    if (taxa > 0) itens.push({ tipo: 'taxa', descricao: 'Taxa condominial', valor: Math.round(taxa * 100) / 100 });
+    for (const r of reservasDaUnidade) {
+      itens.push({ tipo: 'reserva', descricao: `Reserva · ${r.area} · ${dataBR(r.data)}`, valor: Math.round(Number(r.valor) * 100) / 100, reservaId: r.id });
+    }
+    const valor = Math.round(itens.reduce((soma, item) => soma + item.valor, 0) * 100) / 100;
+    const descricao = taxa > 0
+      ? (reservasDaUnidade.length ? `Taxa condominial + ${reservasDaUnidade.length} reserva(s)` : 'Taxa condominial')
+      : `Reserva de área · ${reservasDaUnidade.map((r) => r.area).join(', ')}`;
+    const charge = criarCobranca(condoId, { unidade: codigo, competencia, tipo: 'taxa', descricao, valor, vencimento, itens });
+    criadas.push(charge);
+    for (const r of reservasDaUnidade) {
+      atualizarRegistro(condoId, 'reservations', { ...r, cobrancaId: charge.id, cobrancaModo: 'mensal' as const, pagamentoStatus: 'pendente' as const });
+    }
+  }
+
+  const total = Math.round(criadas.reduce((soma, c) => soma + c.valor, 0) * 100) / 100;
+  if (criadas.length) {
+    addAudit(user, condoId, 'Gerou cobranças mensais', `Competência ${competencia} · ${criadas.length} cobrança(s) · ${fmtBRL(total)}`);
+  }
+  res.status(201).json({ competencia, criadas, ignoradas, total });
+});
+
+app.post('/api/payments/reservations/:id/charge', auth, (req: AuthedRequest, res) => {
+  const user = req.user!;
+  const condoId = req.condoId ?? user.condoId;
+  const reserva = lerColecao<Reservation>(condoId, 'reservations').find((r) => r.id === String(req.params.id));
+  if (!reserva) return res.status(404).json({ error: 'Reserva não encontrada.' });
+  const ehDono = user.role === 'morador' && reserva.solicitante === user.name;
+  if (!ehGestor(user) && !ehDono) return res.status(403).json({ error: 'Você não tem permissão para cobrar esta reserva.' });
+  if (reserva.status === 'cancelada') return res.status(400).json({ error: 'Reserva cancelada não pode ser cobrada.' });
+  const config = lerConfig(condoId);
+  if (!config.pagamentosAtivos) return res.status(400).json({ error: 'O recebimento de pagamentos ainda não foi ativado pelo administrador.' });
+  if (!config.cobrancaReservas) return res.status(400).json({ error: 'A cobrança por reservas está desativada.' });
+  if (!config.pixChave) return res.status(400).json({ error: 'Cadastre a chave Pix do condomínio antes de gerar cobranças.' });
+
+  const existente = lerColecao<Charge>(condoId, 'charges').find((c) => c.status !== 'cancelado'
+    && (c.reservaId === reserva.id || c.itens.some((item) => item.reservaId === reserva.id)));
+  if (existente) {
+    if (existente.status === 'pago' || reserva.pagamentoStatus === 'pago') return res.status(409).json({ error: 'Esta reserva já está paga.' });
+    return res.status(200).json({ ...existente, existente: true });
+  }
+  if (reserva.pagamentoStatus === 'pago') return res.status(409).json({ error: 'Esta reserva já está paga.' });
+  const valor = Math.round(Number(reserva.valor ?? 0) * 100) / 100;
+  if (!Number.isFinite(valor) || valor <= 0) return res.status(400).json({ error: 'Reserva sem valor a cobrar.' });
+
+  const hoje = todayISO();
+  const prazo = diasAFrente(3);
+  const vencimento = reserva.data >= hoje && reserva.data < prazo ? reserva.data : prazo;
+  const charge = criarCobranca(condoId, {
+    unidade: reserva.unidade,
+    competencia: hoje.slice(0, 7),
+    tipo: 'reserva',
+    descricao: `Reserva · ${reserva.area} · ${dataBR(reserva.data)}`,
+    valor,
+    vencimento,
+    itens: [{ tipo: 'reserva', descricao: `Reserva de ${reserva.area} em ${dataBR(reserva.data)}`, valor, reservaId: reserva.id }],
+    reservaId: reserva.id,
+  });
+  atualizarRegistro(condoId, 'reservations', {
+    ...reserva, valor, cobrancaId: charge.id, cobrancaModo: 'avista' as const, pagamentoStatus: 'pendente' as const,
+  });
+  addAudit(user, condoId, 'Gerou cobrança de reserva', `${reserva.unidade} · ${reserva.area} · ${fmtBRL(valor)}`);
+  res.status(201).json(charge);
+});
+
+app.get('/api/payments/charges', auth, (req: AuthedRequest, res) => {
+  const user = req.user!;
+  if (!ehGestor(user) && user.role !== 'morador') return res.status(403).json({ error: 'Você não tem permissão para visualizar cobranças.' });
+  const condoId = req.condoId ?? user.condoId;
+  let charges = lerColecao<Charge>(condoId, 'charges');
+  if (user.role === 'morador') charges = charges.filter((c) => c.unidade === unidadeDoUsuario(user));
+  charges.sort((a, b) => (b.competencia || '').localeCompare(a.competencia || '') || (b.criadoEm || '').localeCompare(a.criadoEm || ''));
+  res.json(charges.map((c) => ({ ...c, situacao: situacaoCobranca(c) })));
+});
+
+app.post('/api/payments/charges/:id/confirm', auth, (req: AuthedRequest, res) => {
+  const user = req.user!;
+  if (!ehGestor(user)) return res.status(403).json({ error: 'Apenas síndico ou administrador podem confirmar pagamentos.' });
+  const condoId = req.condoId ?? user.condoId;
+  const charge = lerColecao<Charge>(condoId, 'charges').find((c) => c.id === String(req.params.id));
+  if (!charge) return res.status(404).json({ error: 'Cobrança não encontrada.' });
+  if (charge.status === 'pago') return res.status(409).json({ error: 'Esta cobrança já foi confirmada.' });
+  if (charge.status === 'cancelado') return res.status(400).json({ error: 'Cobrança cancelada não pode ser confirmada.' });
+
+  const body = (req.body ?? {}) as { observacao?: unknown; formaPagamento?: unknown };
+  const forma = FORMAS_PAGAMENTO.includes(body.formaPagamento as FormaPagamento) ? (body.formaPagamento as FormaPagamento) : 'pix';
+  const observacao = typeof body.observacao === 'string' ? body.observacao.trim().slice(0, 300) : '';
+  const atualizada: Charge = {
+    ...charge,
+    status: 'pago',
+    pagoEm: new Date().toISOString(),
+    confirmadoPor: user.name,
+    formaPagamento: forma,
+    ...(observacao ? { observacao } : {}),
+  };
+  atualizarRegistro(condoId, 'charges', atualizada);
+
+  const reservas = lerColecao<Reservation>(condoId, 'reservations');
+  const ids = new Set<string>([
+    ...(charge.reservaId ? [charge.reservaId] : []),
+    ...charge.itens.filter((item) => item.reservaId).map((item) => item.reservaId as string),
+  ]);
+  for (const r of reservas) {
+    if (ids.has(r.id) || r.cobrancaId === charge.id) {
+      atualizarRegistro(condoId, 'reservations', { ...r, pagamentoStatus: 'pago' as const, cobrancaId: charge.id });
+    }
+  }
+  addAudit(
+    user, condoId, 'Confirmou pagamento',
+    `${charge.unidade} · ${charge.descricao} · ${fmtBRL(charge.valor)}${observacao ? ` · ${observacao}` : ''}`,
+  );
+  res.json(atualizada);
+});
+
+app.post('/api/payments/charges/:id/cancel', auth, (req: AuthedRequest, res) => {
+  const user = req.user!;
+  if (!ehGestor(user)) return res.status(403).json({ error: 'Apenas síndico ou administrador podem cancelar cobranças.' });
+  const condoId = req.condoId ?? user.condoId;
+  const charge = lerColecao<Charge>(condoId, 'charges').find((c) => c.id === String(req.params.id));
+  if (!charge) return res.status(404).json({ error: 'Cobrança não encontrada.' });
+  if (charge.status === 'pago') return res.status(409).json({ error: 'Cobrança paga não pode ser cancelada.' });
+  if (charge.status === 'cancelado') return res.status(409).json({ error: 'Esta cobrança já está cancelada.' });
+
+  const atualizada: Charge = { ...charge, status: 'cancelado' };
+  atualizarRegistro(condoId, 'charges', atualizada);
+  for (const r of lerColecao<Reservation>(condoId, 'reservations')) {
+    if (r.cobrancaId === charge.id) {
+      const { cobrancaId: _vinculo, ...semVinculo } = r;
+      atualizarRegistro(condoId, 'reservations', {
+        ...semVinculo,
+        pagamentoStatus: Number(r.valor ?? 0) > 0 ? 'pendente' : 'nao_cobrado',
+      });
+    }
+  }
+  addAudit(user, condoId, 'Cancelou cobrança', `${charge.unidade} · ${charge.descricao} · ${fmtBRL(charge.valor)}`);
+  res.json(atualizada);
+});
+
+app.get('/api/payments/charges/:id/pix', auth, (req: AuthedRequest, res) => {
+  const user = req.user!;
+  const condoId = req.condoId ?? user.condoId;
+  const charge = lerColecao<Charge>(condoId, 'charges').find((c) => c.id === String(req.params.id));
+  if (!charge) return res.status(404).json({ error: 'Cobrança não encontrada.' });
+  const permitido = ehGestor(user) || (user.role === 'morador' && charge.unidade === unidadeDoUsuario(user));
+  if (!permitido) return res.status(403).json({ error: 'Você não tem permissão para acessar esta cobrança.' });
+  if (charge.status === 'pago') return res.status(409).json({ error: 'Esta cobrança já foi paga.' });
+  if (charge.status === 'cancelado') return res.status(400).json({ error: 'Cobrança cancelada.' });
+  const config = lerConfig(condoId);
+  if (!config.pagamentosAtivos || !config.pixChave) return res.status(400).json({ error: 'O recebimento por Pix não está configurado.' });
+  try {
+    const payload = gerarPixPayload({
+      chave: config.pixChave,
+      nome: config.recebedorNome ?? 'CONDOMINIO',
+      cidade: config.cidade ?? 'CIDADE',
+      valor: charge.valor,
+      txid: charge.id,
+    });
+    res.json({
+      chargeId: charge.id, payload, valor: charge.valor,
+      recebedor: config.recebedorNome, cidade: config.cidade, pixTipo: config.pixTipo, chave: config.pixChave,
+    });
+  } catch (e) {
+    res.status(400).json({ error: e instanceof Error ? e.message : 'Não foi possível gerar o Pix.' });
+  }
+});
+
 app.post('/api/:collection', auth, (req: AuthedRequest, res) => {
   const collection = String(req.params.collection);
   if (!COLLECTIONS.includes(collection as keyof typeof seed) || !can(collection, req.user!, 'create')) {
     return res.status(403).json({ error: 'Você não tem permissão para criar neste módulo.' });
   }
+  if (collection === 'settings') {
+    return res.status(400).json({ error: 'As configurações são alteradas pela tela de administração.' });
+  }
   const item = req.body as { id?: string };
   if (!item || !item.id) return res.status(400).json({ error: 'Registro inválido.' });
+  if (collection === 'reservations' && !ehGestor(req.user!)) {
+    // Morador não define status nem vínculo de pagamento ao criar a reserva.
+    const reserva = item as unknown as Reservation;
+    reserva.status = 'pendente';
+    delete reserva.cobrancaId;
+    reserva.pagamentoStatus = Number(reserva.valor) > 0 ? 'pendente' : 'nao_cobrado';
+  }
   if (collection === 'attachments') {
     const anexo = item as unknown as { mime?: string; dataUrl?: string };
     if (!anexo.mime?.startsWith('image/') || !anexo.dataUrl?.startsWith('data:image/')) {
@@ -825,6 +1210,9 @@ app.patch('/api/:collection/:id', auth, (req: AuthedRequest, res) => {
   if (!can(collection, req.user!, 'update', existing, patch)) {
     return res.status(403).json({ error: 'Você não tem permissão para alterar este registro.' });
   }
+  if (collection === 'settings') {
+    return res.status(400).json({ error: 'As configurações são alteradas pela tela de administração.' });
+  }
   const updated = { ...existing, ...patch, id };
   db.prepare('UPDATE records SET data = ? WHERE condo_id = ? AND collection = ? AND id = ?')
     .run(JSON.stringify(updated), req.condoId ?? req.user!.condoId, collection, id);
@@ -836,6 +1224,9 @@ app.delete('/api/:collection/:id', auth, (req: AuthedRequest, res) => {
   const collection = String(req.params.collection);
   const id = String(req.params.id);
   if (!can(collection, req.user!, 'remove')) return res.status(403).json({ error: 'Você não tem permissão para excluir neste módulo.' });
+  if (collection === 'settings') {
+    return res.status(400).json({ error: 'As configurações são alteradas pela tela de administração.' });
+  }
   db.prepare('DELETE FROM records WHERE condo_id = ? AND collection = ? AND id = ?').run(req.condoId ?? req.user!.condoId, collection, id);
   addAudit(req.user!, req.condoId ?? req.user!.condoId,`Excluiu registro em ${collection}`, id);
   res.status(204).end();

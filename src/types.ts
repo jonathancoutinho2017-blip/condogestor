@@ -75,6 +75,8 @@ export interface Reservation {
   convidados: number;
   valor?: number;
   pagamentoStatus?: 'nao_cobrado' | 'pendente' | 'pago';
+  cobrancaModo?: 'avista' | 'mensal';
+  cobrancaId?: string;
 }
 
 export interface User {
@@ -89,10 +91,45 @@ export interface User {
   active: boolean;
 }
 
+export type PixKeyType = 'cpf' | 'cnpj' | 'email' | 'telefone' | 'aleatoria';
+
 export interface Setting {
   id: string;
   cobrancaReservas: boolean;
   valores: Record<string, number>;
+  pagamentosAtivos?: boolean;
+  recebedorNome?: string;
+  recebedorDocumento?: string;
+  pixTipo?: PixKeyType;
+  pixChave?: string;
+  cidade?: string;
+  taxaCondominial?: number;
+  diaVencimento?: number;
+}
+
+export interface ChargeItem {
+  tipo: 'taxa' | 'reserva';
+  descricao: string;
+  valor: number;
+  reservaId?: string;
+}
+
+export interface Charge {
+  id: string;
+  unidade: string;
+  competencia: string;
+  tipo: 'taxa' | 'reserva';
+  descricao: string;
+  valor: number;
+  vencimento: string;
+  status: 'pendente' | 'pago' | 'cancelado';
+  itens: ChargeItem[];
+  reservaId?: string;
+  criadoEm: string;
+  pagoEm?: string;
+  confirmadoPor?: string;
+  formaPagamento?: 'pix' | 'dinheiro' | 'transferencia' | 'outro';
+  observacao?: string;
 }
 
 export interface Invite {
@@ -163,6 +200,7 @@ export interface Unit {
   proprietario: string;
   inquilino?: string;
   vagas: number;
+  taxaCondominial?: number;
 }
 
 export interface Vehicle {
@@ -268,6 +306,23 @@ export interface QueueItem {
   payload?: unknown;
 }
 
+export interface ChargePix {
+  chargeId: string;
+  payload: string;
+  valor: number;
+  recebedor: string;
+  cidade: string;
+  pixTipo: PixKeyType;
+  chave: string;
+}
+
+export interface GenerateChargesResult {
+  competencia: string;
+  criadas: Charge[];
+  ignoradas: string[];
+  total: number;
+}
+
 export interface AppState {
   session: Session | null;
   notices: Notice[];
@@ -288,6 +343,7 @@ export interface AppState {
   maintenances: Maintenance[];
   assemblies: Assembly[];
   settings: Setting[];
+  charges: Charge[];
   users: User[];
   attachments: Attachment[];
   audit: AuditEntry[];

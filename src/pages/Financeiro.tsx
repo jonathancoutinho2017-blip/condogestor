@@ -1,25 +1,19 @@
 import { useMemo, useState } from 'react';
 import {
-  AlertTriangle, BarChart3, CheckCircle2, Clock, Download, FileText, Plus,
+  AlertTriangle, BarChart3, CheckCircle2, Clock, Download, FileText, Plus, QrCode,
   Receipt, TrendingDown, TrendingUp, Wallet,
 } from 'lucide-react';
 import { condo } from '../data';
+import { useNav } from '../nav';
 import { useApp } from '../store';
 import type { Expense } from '../types';
 import {
   Badge, BarChart, Button, Card, Empty, Field, Modal, PageHeader, Row, SectionTitle,
-  StatCard, Tabs, inputClass,
+  StatCard, Tabs, inputClass, type Tone,
 } from '../ui';
-import { fmtBRL, fmtDate, statusTone, todayISO, uid } from '../utils';
+import { fmtBRL, fmtCompetencia, fmtDate, situacaoCobranca, statusTone, todayISO, uid } from '../utils';
 
-const TAXA_MEDIA = 850;
-const UNIDADES_INADIMPLENTES = 4;
 const CORES = ['#6366f1', '#0ea5e9', '#10b981', '#f59e0b', '#ef4444', '#8b5cf6', '#14b8a6', '#f97316'];
-
-const BOLETOS = [
-  { id: 'bol1', competencia: 'Taxa condominial · Novembro', vencimento: '2026-11-10', valor: TAXA_MEDIA, status: 'pago' as const },
-  { id: 'bol2', competencia: 'Taxa condominial · Dezembro', vencimento: '2026-12-10', valor: TAXA_MEDIA, status: 'pendente' as const },
-];
 
 type TabDespesa = 'todas' | 'pagas' | 'pendentes';
 const TABS_DESPESA: { id: TabDespesa; label: string }[] = [
@@ -30,6 +24,7 @@ const TABS_DESPESA: { id: TabDespesa; label: string }[] = [
 
 export function FinanceiroPage() {
   const { state, session, add, update, log, notify } = useApp();
+  const { navigate } = useNav();
   const role = session?.role;
   const canEdit = role === 'sindico' || role === 'admin';
   const isMorador = role === 'morador';
@@ -49,10 +44,59 @@ export function FinanceiroPage() {
     () => state.expenses.reduce((sum, e) => sum + e.valor, 0),
     [state.expenses],
   );
+  const config = state.settings.find((s) => s.id === 'config');
+  const taxaCondominial = config?.taxaCondominial ?? 0;
   const totalUnidades = state.units.length || condo.unidades;
-  const receitas = totalUnidades * TAXA_MEDIA;
-  const inadimplencia = Math.round((UNIDADES_INADIMPLENTES / totalUnidades) * 1000) / 10;
+
+  // Cobranças confirmadas entram como receita; em aberto/vencidas alimentam inadimplência e saldo.
+  const chargesValidas = useMemo(
+    () => state.charges.filter((c) => c.status !== 'cancelado'),
+    [state.charges],
+  );
+  const resumo = useMemo(() => {
+    let recebido = 0;
+    let emAberto = 0;
+    let vencido = 0;
+    let pagas = 0;
+    let abertas = 0;
+    let vencidas = 0;
+    for (const c of chargesValidas) {
+      const situacao = situacaoCobranca(c);
+      if (situacao === 'pago') {
+        recebido += c.valor;
+        pagas += 1;
+      } else {
+        emAberto += c.valor;
+        abertas += 1;
+        if (situacao === 'vencido') {
+          vencido += c.valor;
+          vencidas += 1;
+        }
+      }
+    }
+    return {
+      emitido: recebido + emAberto, recebido, emAberto, vencido, pagas, abertas, vencidas,
+      total: chargesValidas.length,
+    };
+  }, [chargesValidas]);
+
+  const unidadesInadimplentes = useMemo(
+    () => new Set(chargesValidas.filter((c) => situacaoCobranca(c) === 'vencido').map((c) => c.unidade)).size,
+    [chargesValidas],
+  );
+  const inadimplencia = totalUnidades > 0 ? Math.round((unidadesInadimplentes / totalUnidades) * 1000) / 10 : 0;
+
+  // Para o gestor, receita realizada = cobranças confirmadas. Para o morador, a prestação de contas usa a previsão do condomínio.
+  const receitas = isMorador ? totalUnidades * taxaCondominial : resumo.recebido;
   const saldo = receitas - totalDespesas;
+
+  const minhasCobrancas = useMemo(
+    () => state.charges
+      .filter((c) => c.status !== 'cancelado')
+      .sort((a, b) => (b.vencimento || '').localeCompare(a.vencimento || ''))
+      .slice(0, 6),
+    [state.charges],
+  );
 
   const porCategoria = useMemo(() => {
     const grupos = new Map<string, number>();
@@ -129,7 +173,7 @@ export function FinanceiroPage() {
       <PageHeader
         eyebrow="Gestão financeira"
         title="Financeiro"
-        subtitle="Acompanhe receitas estimadas, despesas, inadimplência e saldo do condomínio."
+        subtitle="Acompanhe receitas recebidas, despesas, inadimplência e saldo do condomínio."
         action={canEdit ? (
           <div className="flex flex-wrap gap-2">
             <Button variant="secondary" icon={<Download size={16} />} onClick={exportarPDF}>Relatório PDF</Button>
@@ -139,56 +183,117 @@ export function FinanceiroPage() {
         ) : undefined}
       />
 
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <StatCard label="Receitas do mês" value={fmtBRL(receitas)} hint={`${totalUnidades} unidades × ${fmtBRL(TAXA_MEDIA)} (estimativa)`} icon={<TrendingUp size={18} />} tone="green" />
-        <StatCard label="Despesas do mês" value={fmtBRL(totalDespesas)} hint={`${state.expenses.length} lançamentos`} icon={<TrendingDown size={18} />} tone="red" />
-        <StatCard label="Inadimplência" value={pct(inadimplencia)} hint={`${UNIDADES_INADIMPLENTES} unidades em atraso`} icon={<AlertTriangle size={18} />} tone="amber" />
-        <StatCard label="Saldo estimado" value={fmtBRL(saldo)} hint="Receitas menos despesas" icon={<Wallet size={18} />} tone="blue" />
-      </div>
+      {isMorador ? (
+        <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+          <StatCard label="Em aberto" value={fmtBRL(resumo.emAberto)} hint={`${resumo.abertas} cobrança(s) da sua unidade`} icon={<Clock size={18} />} tone="amber" />
+          <StatCard label="Pagos" value={fmtBRL(resumo.recebido)} hint={`${resumo.pagas} pagamento(s) confirmado(s)`} icon={<CheckCircle2 size={18} />} tone="green" />
+          <StatCard label="Vencidas" value={fmtBRL(resumo.vencido)} hint={`${resumo.vencidas} cobrança(s) em atraso`} icon={<AlertTriangle size={18} />} tone="red" />
+          <StatCard label="Despesas do condomínio" value={fmtBRL(totalDespesas)} hint={`${state.expenses.length} lançamentos`} icon={<TrendingDown size={18} />} tone="blue" />
+        </div>
+      ) : (
+        <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+          <StatCard
+            label="Receitas recebidas"
+            value={fmtBRL(resumo.recebido)}
+            hint={resumo.total ? `${resumo.pagas} de ${resumo.total} cobrança(s) confirmada(s)` : 'Nenhuma cobrança emitida'}
+            icon={<TrendingUp size={18} />}
+            tone="green"
+          />
+          <StatCard label="Despesas do mês" value={fmtBRL(totalDespesas)} hint={`${state.expenses.length} lançamentos`} icon={<TrendingDown size={18} />} tone="red" />
+          <StatCard
+            label="Inadimplência"
+            value={pct(inadimplencia)}
+            hint={unidadesInadimplentes ? `${unidadesInadimplentes} unidade(s) com cobrança vencida` : 'Nenhuma cobrança vencida'}
+            icon={<AlertTriangle size={18} />}
+            tone="amber"
+          />
+          <StatCard label="Saldo confirmado" value={fmtBRL(saldo)} hint="Receitas recebidas menos despesas" icon={<Wallet size={18} />} tone="blue" />
+        </div>
+      )}
 
       {isMorador ? (
         <div className="grid gap-4 lg:grid-cols-2">
           <Card className="p-4">
-            <SectionTitle title="Meus boletos" action={<Badge tone="amber">{BOLETOS.filter((b) => b.status === 'pendente').length} em aberto</Badge>} />
-            <div className="space-y-3">
-              {BOLETOS.map((b) => (
-                <div key={b.id} className="rounded-xl border border-slate-100 bg-slate-50/60 p-3">
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="flex items-start gap-2.5">
-                      <span className="grid h-9 w-9 shrink-0 place-items-center rounded-lg bg-white text-brand-600 shadow-sm"><Receipt size={17} /></span>
-                      <div>
-                        <p className="text-sm font-semibold text-slate-800">{b.competencia}</p>
-                        <p className="mt-0.5 text-xs text-slate-500">Vencimento: {fmtDate(b.vencimento)}</p>
+            <SectionTitle title="Minhas cobranças" action={<Badge tone={resumo.abertas ? 'amber' : 'green'}>{resumo.abertas} em aberto</Badge>} />
+            {minhasCobrancas.length === 0 ? (
+              <div className="rounded-xl border border-dashed border-slate-200 p-5 text-center text-xs leading-relaxed text-slate-500">
+                Nenhuma cobrança emitida para a sua unidade. Quando o síndico gerar a cobrança mensal ou de uma reserva, ela aparece aqui e na tela Pagamentos.
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {minhasCobrancas.map((c) => {
+                  const situacao = situacaoCobranca(c);
+                  const meta: { label: string; tone: Tone } = situacao === 'pago'
+                    ? { label: 'Pago', tone: 'green' }
+                    : situacao === 'vencido'
+                      ? { label: 'Vencido', tone: 'red' }
+                      : situacao === 'cancelado'
+                        ? { label: 'Cancelado', tone: 'slate' }
+                        : { label: 'Pendente', tone: 'amber' };
+                  return (
+                    <div key={c.id} className="rounded-xl border border-slate-100 bg-slate-50/60 p-3">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="flex items-start gap-2.5">
+                          <span className="grid h-9 w-9 shrink-0 place-items-center rounded-lg bg-white text-brand-600 shadow-sm"><Receipt size={17} /></span>
+                          <div>
+                            <p className="text-sm font-semibold text-slate-800">{c.descricao}</p>
+                            <p className="mt-0.5 text-xs text-slate-500">{fmtCompetencia(c.competencia)} · Vencimento: {fmtDate(c.vencimento)}</p>
+                          </div>
+                        </div>
+                        <Badge tone={meta.tone}>{meta.label}</Badge>
+                      </div>
+                      <div className="mt-3 flex items-center justify-between gap-2 border-t border-slate-100 pt-3">
+                        <span className="text-base font-extrabold text-slate-900">{fmtBRL(c.valor)}</span>
+                        <Button size="sm" variant={situacao === 'pago' ? 'secondary' : 'primary'} icon={<QrCode size={14} />} onClick={() => navigate('pagamentos')}>
+                          {situacao === 'pago' ? 'Ver detalhes' : 'Pagar com Pix'}
+                        </Button>
                       </div>
                     </div>
-                    <Badge tone={b.status === 'pago' ? 'green' : 'red'}>{b.status === 'pago' ? 'Pago' : 'Pendente'}</Badge>
-                  </div>
-                  <div className="mt-3 flex items-center justify-between border-t border-slate-100 pt-3">
-                    <span className="text-base font-extrabold text-slate-900">{fmtBRL(b.valor)}</span>
-                    <Button size="sm" variant="secondary" icon={<Download size={14} />} onClick={() => notify(`Boleto de ${b.competencia} disponível (simulação).`, 'info')}>Ver boleto</Button>
-                  </div>
-                </div>
-              ))}
-            </div>
-            <p className="mt-3 text-[11px] text-slate-400">Boletos simulados para demonstração. Consulte a administração para emitir a 2ª via.</p>
+                  );
+                })}
+              </div>
+            )}
+            <p className="mt-3 text-[11px] leading-relaxed text-slate-400">
+              Pagamentos por Pix com baixa manual confirmada pelo síndico. Boleto e baixa automática estão previstos para a Fase 2 (provedor de pagamentos).
+            </p>
           </Card>
 
           <Card className="p-4">
             <SectionTitle title="Prestação de contas resumida" action={<Badge tone="blue">{fmtDate(todayISO())}</Badge>} />
             <div className="grid grid-cols-1 gap-2 text-center sm:grid-cols-3">
-              <div className="rounded-xl bg-emerald-50 p-3"><p className="text-[10px] font-semibold uppercase text-emerald-700">Receitas</p><p className="mt-1 text-sm font-bold text-emerald-800">{fmtBRL(receitas)}</p></div>
+              <div className="rounded-xl bg-emerald-50 p-3"><p className="text-[10px] font-semibold uppercase text-emerald-700">Receitas previstas</p><p className="mt-1 text-sm font-bold text-emerald-800">{fmtBRL(receitas)}</p></div>
               <div className="rounded-xl bg-rose-50 p-3"><p className="text-[10px] font-semibold uppercase text-rose-700">Despesas</p><p className="mt-1 text-sm font-bold text-rose-800">{fmtBRL(totalDespesas)}</p></div>
-              <div className="rounded-xl bg-blue-50 p-3"><p className="text-[10px] font-semibold uppercase text-blue-700">Saldo</p><p className="mt-1 text-sm font-bold text-blue-800">{fmtBRL(saldo)}</p></div>
+              <div className="rounded-xl bg-blue-50 p-3"><p className="text-[10px] font-semibold uppercase text-blue-700">Saldo previsto</p><p className="mt-1 text-sm font-bold text-blue-800">{fmtBRL(saldo)}</p></div>
             </div>
             <div className="mt-5">
               <p className="mb-2 text-xs font-semibold text-slate-600">Despesas por categoria</p>
               <BarChart data={porCategoria} height={130} />
             </div>
-            <p className="mt-3 text-[11px] text-slate-400">Valores estimados com base no número de unidades e nos lançamentos registrados.</p>
+            <p className="mt-3 text-[11px] text-slate-400">
+              Receitas previstas com base em {totalUnidades} unidade(s) × {fmtBRL(taxaCondominial)} de taxa condominial. Valores confirmados ficam na tela Pagamentos.
+            </p>
           </Card>
         </div>
       ) : (
         <>
+          <Card className="p-4">
+            <SectionTitle
+              title="Recebimentos de cobranças"
+              action={<Button size="sm" variant="secondary" icon={<Receipt size={14} />} onClick={() => navigate('pagamentos')}>Abrir Pagamentos</Button>}
+            />
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+              <div className="rounded-xl bg-slate-50 p-3"><p className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">Emitido</p><p className="mt-1 text-sm font-extrabold text-slate-800">{fmtBRL(resumo.emitido)}</p></div>
+              <div className="rounded-xl bg-emerald-50 p-3"><p className="text-[10px] font-semibold uppercase tracking-wide text-emerald-700">Recebido</p><p className="mt-1 text-sm font-extrabold text-emerald-800">{fmtBRL(resumo.recebido)}</p></div>
+              <div className="rounded-xl bg-amber-50 p-3"><p className="text-[10px] font-semibold uppercase tracking-wide text-amber-700">Em aberto</p><p className="mt-1 text-sm font-extrabold text-amber-800">{fmtBRL(resumo.emAberto)}</p></div>
+              <div className="rounded-xl bg-rose-50 p-3"><p className="text-[10px] font-semibold uppercase tracking-wide text-rose-700">Vencido</p><p className="mt-1 text-sm font-extrabold text-rose-800">{fmtBRL(resumo.vencido)}</p></div>
+            </div>
+            <p className="mt-3 text-[11px] leading-relaxed text-slate-400">
+              {resumo.total === 0
+                ? 'Nenhuma cobrança emitida ainda. O administrador configura o recebimento em Administração e o síndico gera as cobranças na tela Pagamentos.'
+                : `${resumo.total} cobrança(s) emitida(s). Pagamentos confirmados pelo síndico entram como receita e reduzem a inadimplência.`}
+            </p>
+          </Card>
+
           <Card className="p-4">
             <SectionTitle title="Despesas por categoria" action={<span className="inline-flex items-center gap-1.5 text-xs text-slate-400"><BarChart3 size={14} /> Total {fmtBRL(totalDespesas)}</span>} />
             <BarChart data={porCategoria} height={160} />

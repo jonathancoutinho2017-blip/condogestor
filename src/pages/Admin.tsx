@@ -1,4 +1,4 @@
-import { useRef, useState, type ChangeEvent } from 'react';
+import { useEffect, useRef, useState, type ChangeEvent } from 'react';
 import {
   Accessibility, Bell, Building, CheckCircle2, Cloud, CreditCard, Database,
   Download, Fingerprint, Globe, History, KeyRound, LayoutGrid, LifeBuoy, LockKeyhole,
@@ -7,7 +7,7 @@ import {
 } from 'lucide-react';
 import { accounts, condo, condominios } from '../data';
 import { useApp } from '../store';
-import type { Role, User } from '../types';
+import type { PixKeyType, Role, User } from '../types';
 import { Badge, Button, Card, Field, Modal, PageHeader, QRCode, SectionTitle, StatCard, inputClass } from '../ui';
 import { fmtDate, fmtShort } from '../utils';
 
@@ -64,7 +64,7 @@ const PLANOS = [
 ];
 
 export function AdminPage() {
-  const { state, log, notify, update, activeCondoId, setActiveCondo, createUser, updateUser, deleteUser, exportCondoBackup, restoreCondoBackup } = useApp();
+  const { state, log, notify, activeCondoId, setActiveCondo, createUser, updateUser, deleteUser, exportCondoBackup, restoreCondoBackup, savePaymentSettings } = useApp();
   const [novoUsuario, setNovoUsuario] = useState(false);
   const inputBackup = useRef<HTMLInputElement>(null);
   const [backupPendente, setBackupPendente] = useState<{ nome: string; info: string; snapshot: unknown } | null>(null);
@@ -96,19 +96,66 @@ export function AdminPage() {
   };
   const [formUsuario, setFormUsuario] = useState({ name: '', email: '', password: '123456', role: 'sindico' as User['role'], condoId: 'c-1' });
   const configCobranca = state.settings.find((s) => s.id === 'config');
+  const [pagamentosAtivos, setPagamentosAtivos] = useState(configCobranca?.pagamentosAtivos ?? false);
+  const [recebedorNome, setRecebedorNome] = useState(configCobranca?.recebedorNome ?? '');
+  const [recebedorDocumento, setRecebedorDocumento] = useState(configCobranca?.recebedorDocumento ?? '');
+  const [pixTipo, setPixTipo] = useState<PixKeyType>(configCobranca?.pixTipo ?? 'aleatoria');
+  const [pixChave, setPixChave] = useState(configCobranca?.pixChave ?? '');
+  const [cidade, setCidade] = useState(configCobranca?.cidade ?? 'Montes Claros');
+  const [taxaCondominial, setTaxaCondominial] = useState(String(configCobranca?.taxaCondominial ?? 0));
+  const [diaVencimento, setDiaVencimento] = useState(String(configCobranca?.diaVencimento ?? 10));
   const [cobranca, setCobranca] = useState(configCobranca?.cobrancaReservas ?? false);
   const [valores, setValores] = useState<Record<string, string>>(
     Object.fromEntries(Object.entries(configCobranca?.valores ?? {}).map(([k, v]) => [k, String(v)])),
   );
-  const salvarCobranca = () => {
+  const [salvandoPag, setSalvandoPag] = useState(false);
+
+  // Ao trocar o condomínio ativo no contexto do superusuário, recarrega o formulário de pagamentos.
+  useEffect(() => {
+    const c = state.settings.find((s) => s.id === 'config');
+    setPagamentosAtivos(c?.pagamentosAtivos ?? false);
+    setRecebedorNome(c?.recebedorNome ?? '');
+    setRecebedorDocumento(c?.recebedorDocumento ?? '');
+    setPixTipo(c?.pixTipo ?? 'aleatoria');
+    setPixChave(c?.pixChave ?? '');
+    setCidade(c?.cidade ?? 'Montes Claros');
+    setTaxaCondominial(String(c?.taxaCondominial ?? 0));
+    setDiaVencimento(String(c?.diaVencimento ?? 10));
+    setCobranca(c?.cobrancaReservas ?? false);
+    setValores(Object.fromEntries(Object.entries(c?.valores ?? {}).map(([k, v]) => [k, String(v)])));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeCondoId]);
+
+  const salvarPagamentos = async () => {
+    const taxa = Number(taxaCondominial.replace(',', '.'));
+    const dia = Number(diaVencimento);
+    if (!Number.isFinite(taxa) || taxa < 0) {
+      notify('Informe um valor válido para a taxa condominial.', 'error');
+      return;
+    }
+    if (!Number.isInteger(dia) || dia < 1 || dia > 31) {
+      notify('O dia de vencimento deve ser um número entre 1 e 31.', 'error');
+      return;
+    }
     const valoresNumericos: Record<string, number> = {};
     for (const [area, valor] of Object.entries(valores)) {
       const n = Number(valor.replace(',', '.'));
       valoresNumericos[area] = Number.isFinite(n) && n >= 0 ? n : 0;
     }
-    update('settings', 'config', { cobrancaReservas: cobranca, valores: valoresNumericos });
-    log('Configurou cobrança por reservas', `${cobranca ? 'ativada' : 'desativada'} · ${Object.keys(valoresNumericos).length} áreas`);
-    notify(cobranca ? 'Cobrança por reservas ativada.' : 'Cobrança por reservas desativada.');
+    setSalvandoPag(true);
+    await savePaymentSettings({
+      pagamentosAtivos,
+      recebedorNome: recebedorNome.trim(),
+      recebedorDocumento: recebedorDocumento.trim(),
+      pixTipo,
+      pixChave: pixChave.trim(),
+      cidade: cidade.trim(),
+      taxaCondominial: taxa,
+      diaVencimento: dia,
+      cobrancaReservas: cobranca,
+      valores: valoresNumericos,
+    });
+    setSalvandoPag(false);
   };
   const [modulos, setModulos] = useState<Record<string, boolean>>({
     'Comunicados e avisos': true,
@@ -152,22 +199,83 @@ export function AdminPage() {
       </div>
 
       <Card className="p-5">
-        <SectionTitle title="Cobrança por reserva de áreas" action={<Badge tone={cobranca ? 'green' : 'slate'}>{cobranca ? 'Ativada' : 'Desativada'}</Badge>} />
-        <p className="mb-3 text-xs leading-relaxed text-slate-500">Quando ativada, as reservas passam a exibir o valor da área e o status do pagamento. Defina abaixo o valor cobrado por cada espaço comum.</p>
-        <Toggle checked={cobranca} onChange={setCobranca} label="Cobrar pela reserva de áreas" description="Liga ou desliga a cobrança para todos os condomínios." />
-        {cobranca && (
-          <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-            {Object.entries(valores).map(([area, valor]) => (
-              <Field key={area} label={area}>
-                <div className="relative">
-                  <span className="absolute left-3 top-1/2 -translate-y-1/2 text-xs text-slate-400">R$</span>
-                  <input className={`${inputClass} pl-9`} value={valor} inputMode="decimal" onChange={(e) => setValores((v) => ({ ...v, [area]: e.target.value.replace(/[^0-9.,]/g, '') }))} />
-                </div>
-              </Field>
-            ))}
-          </div>
-        )}
-        <Button size="sm" className="mt-4" icon={<Save size={14} />} onClick={salvarCobranca}>Salvar configuração de cobrança</Button>
+        <SectionTitle title="Recebimento de pagamentos" action={<Badge tone={pagamentosAtivos ? 'green' : 'slate'}>{pagamentosAtivos ? 'Ativo' : 'Inativo'}</Badge>} />
+        <p className="mb-3 max-w-4xl text-xs leading-relaxed text-slate-500">
+          Cadastre a conta que recebe a taxa condominial e as reservas do condomínio em uso ({condominioAtual?.nome ?? 'Condomínio'}).
+          Na Fase 1 o pagamento é por Pix estático (BR Code gerado no servidor) e a baixa é confirmada manualmente pelo síndico em Pagamentos.
+          Boleto registrado e baixa automática por Pix dinâmico dependem da contratação de um provedor (Fase 2).
+        </p>
+        <Toggle
+          checked={pagamentosAtivos}
+          onChange={setPagamentosAtivos}
+          label="Ativar recebimento de pagamentos"
+          description="Permite gerar cobranças mensais e cobranças Pix de reservas para os moradores."
+        />
+        <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+          <Field label="Nome do recebedor (beneficiário)">
+            <input className={inputClass} value={recebedorNome} maxLength={120} onChange={(e) => setRecebedorNome(e.target.value)} placeholder="Ex.: Condomínio Jardim das Flores" />
+          </Field>
+          <Field label="CPF/CNPJ do recebedor" hint="Opcional. Somente números (11 ou 14 dígitos).">
+            <input className={inputClass} value={recebedorDocumento} inputMode="numeric" onChange={(e) => setRecebedorDocumento(e.target.value.replace(/[^0-9./-]/g, ''))} placeholder="00.000.000/0000-00" />
+          </Field>
+          <Field label="Cidade do recebedor">
+            <input className={inputClass} value={cidade} maxLength={60} onChange={(e) => setCidade(e.target.value)} placeholder="Ex.: Montes Claros" />
+          </Field>
+          <Field label="Tipo de chave Pix">
+            <select className={inputClass} value={pixTipo} onChange={(e) => setPixTipo(e.target.value as PixKeyType)}>
+              <option value="aleatoria">Chave aleatória (EVP)</option>
+              <option value="cpf">CPF</option>
+              <option value="cnpj">CNPJ</option>
+              <option value="email">E-mail</option>
+              <option value="telefone">Telefone</option>
+            </select>
+          </Field>
+          <Field
+            label="Chave Pix"
+            className="sm:col-span-2"
+            hint={pixTipo === 'aleatoria' ? 'Chave EVP com 16 a 77 caracteres.' : pixTipo === 'telefone' ? 'Informe DDD + número; o sistema acrescenta +55.' : 'Usada para gerar o BR Code (copia e cola e QR Code).'}
+          >
+            <input
+              className={inputClass}
+              value={pixChave}
+              onChange={(e) => setPixChave(e.target.value)}
+              placeholder={pixTipo === 'email' ? 'financeiro@condominio.com.br' : pixTipo === 'telefone' ? '(38) 99999-0000' : pixTipo === 'cpf' ? '000.000.000-00' : pixTipo === 'cnpj' ? '00.000.000/0000-00' : 'Chave aleatória do Pix'}
+            />
+          </Field>
+          <Field label="Taxa condominial mensal (R$)" hint="Aplicada às unidades sem valor específico.">
+            <input className={inputClass} value={taxaCondominial} inputMode="decimal" onChange={(e) => setTaxaCondominial(e.target.value.replace(/[^0-9.,]/g, ''))} placeholder="0,00" />
+          </Field>
+          <Field label="Dia de vencimento" hint="Entre 1 e 31; ajustado ao último dia do mês quando necessário.">
+            <input className={inputClass} type="number" min={1} max={31} value={diaVencimento} onChange={(e) => setDiaVencimento(e.target.value)} />
+          </Field>
+        </div>
+
+        <div className="mt-5 border-t border-slate-100 pt-4">
+          <SectionTitle title="Cobrança por reserva de áreas" action={<Badge tone={cobranca ? 'green' : 'slate'}>{cobranca ? 'Ativada' : 'Desativada'}</Badge>} />
+          <p className="mb-2 text-xs leading-relaxed text-slate-500">
+            Quando ativada, as reservas exibem o valor da área e o morador escolhe pagar à vista (Pix imediato) ou junto com a taxa mensal do condomínio.
+          </p>
+          <Toggle checked={cobranca} onChange={setCobranca} label="Cobrar pela reserva de áreas" description="Liga ou desliga a cobrança de reservas neste condomínio." />
+          {cobranca && (
+            <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+              {Object.entries(valores).map(([area, valor]) => (
+                <Field key={area} label={area}>
+                  <div className="relative">
+                    <span className="absolute left-3 top-1/2 -translate-y-1/2 text-xs text-slate-400">R$</span>
+                    <input className={`${inputClass} pl-9`} value={valor} inputMode="decimal" onChange={(e) => setValores((v) => ({ ...v, [area]: e.target.value.replace(/[^0-9.,]/g, '') }))} />
+                  </div>
+                </Field>
+              ))}
+            </div>
+          )}
+        </div>
+
+        <div className="mt-4 flex flex-wrap items-center gap-3">
+          <Button icon={<Save size={14} />} disabled={salvandoPag} onClick={() => void salvarPagamentos()}>
+            {salvandoPag ? 'Salvando...' : 'Salvar configuração de pagamentos'}
+          </Button>
+          <span className="text-[11px] text-slate-400">Somente o superusuário altera estes dados. Toda alteração é registrada na auditoria.</span>
+        </div>
       </Card>
 
       <div>

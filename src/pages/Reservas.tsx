@@ -1,7 +1,8 @@
 import { useMemo, useState, type FormEvent } from 'react';
 import {
-  CalendarCheck2, CalendarDays, Check, Clock, Download, Info, Plus, Users, X,
+  CalendarCheck2, CalendarDays, Check, Clock, Download, Info, Plus, QrCode, Users, X,
 } from 'lucide-react';
+import { useNav } from '../nav';
 import { useApp } from '../store';
 import type { Reservation, Role } from '../types';
 import {
@@ -25,6 +26,7 @@ type FormReserva = {
   inicio: string;
   fim: string;
   convidados: string;
+  modoCobranca: 'avista' | 'mensal';
 };
 
 const formVazio = (): FormReserva => ({
@@ -33,10 +35,12 @@ const formVazio = (): FormReserva => ({
   inicio: '18:00',
   fim: '22:00',
   convidados: '10',
+  modoCobranca: 'avista',
 });
 
 export function ReservasPage() {
-  const { state, session, add, update, log, notify } = useApp();
+  const { state, session, add, update, log, notify, chargeReservation } = useApp();
+  const { navigate } = useNav();
   const [filtro, setFiltro] = useState<Filtro>('proximas');
   const [dia, setDia] = useState<string | null>(null);
   const [nova, setNova] = useState(false);
@@ -46,7 +50,13 @@ export function ReservasPage() {
   const hoje = todayISO();
   const configCobranca = state.settings.find((s) => s.id === 'config');
   const cobrancaAtiva = configCobranca?.cobrancaReservas ?? false;
+  const pagamentosAtivos = (configCobranca?.pagamentosAtivos ?? false) && !!configCobranca?.pixChave;
   const valorArea = (area: string) => configCobranca?.valores[area] ?? configCobranca?.valores['Quadra Poliesportiva'] ?? 0;
+
+  const abrirNova = () => {
+    setForm({ ...formVazio(), modoCobranca: pagamentosAtivos ? 'avista' : 'mensal' });
+    setNova(true);
+  };
 
   const dias = useMemo(() => Array.from({ length: 7 }, (_, i) => addDays(hoje, i)), [hoje]);
   const porDia = (data: string) => state.reservations.filter((r) => r.data === data && r.status !== 'cancelada').length;
@@ -96,6 +106,7 @@ export function ReservasPage() {
       notify(`Conflito de horário: ${conflito.area} já reservada das ${conflito.inicio} às ${conflito.fim} nesta data.`, 'error');
       return;
     }
+    const modoCobranca = cobrancaAtiva ? (pagamentosAtivos ? form.modoCobranca : 'mensal') : undefined;
     const item: Reservation = {
       id: uid(),
       area: form.area,
@@ -108,10 +119,21 @@ export function ReservasPage() {
       convidados,
       valor: cobrancaAtiva ? valorArea(form.area) : 0,
       pagamentoStatus: cobrancaAtiva ? 'pendente' : 'nao_cobrado',
+      ...(modoCobranca ? { cobrancaModo: modoCobranca } : {}),
     };
     add('reservations', item);
     log(gestor ? 'Agendou reserva' : 'Solicitou reserva', `${item.area} · ${fmtDate(item.data)} · ${item.inicio}–${item.fim}`);
-    notify(gestor ? 'Reserva confirmada com sucesso.' : 'Solicitação enviada. Aguarde a aprovação da administração.');
+    if (cobrancaAtiva && modoCobranca === 'avista' && (item.valor ?? 0) > 0) {
+      // Aguarda o POST da reserva (fila do store) e gera a cobrança Pix imediata vinculada.
+      void chargeReservation(item.id);
+      notify(gestor ? 'Reserva confirmada com cobrança Pix gerada.' : 'Solicitação enviada com cobrança Pix. Pague na tela Pagamentos.');
+    } else {
+      notify(gestor
+        ? 'Reserva confirmada com sucesso.'
+        : cobrancaAtiva
+          ? 'Solicitação enviada. O valor da reserva entra na próxima cobrança mensal da unidade.'
+          : 'Solicitação enviada. Aguarde a aprovação da administração.');
+    }
     setNova(false);
     setForm(formVazio());
     setFiltro(gestor ? 'proximas' : 'minhas');
@@ -130,10 +152,9 @@ export function ReservasPage() {
     notify('Reserva cancelada.');
   };
 
-  const pagar = (r: Reservation) => {
-    update('reservations', r.id, { pagamentoStatus: 'pago' });
-    log('Confirmou pagamento de reserva', `${r.area} · ${fmtDate(r.data)} · ${fmtBRL(r.valor ?? 0)}`);
-    notify('Pagamento registrado. A reserva está quitada.');
+  const pagarAgora = async (r: Reservation) => {
+    const charge = await chargeReservation(r.id);
+    if (charge) navigate('pagamentos');
   };
 
   return (
@@ -144,7 +165,7 @@ export function ReservasPage() {
         subtitle="Agende o salão, a churrasqueira, a quadra ou a sala de reuniões."
         action={<div className="flex flex-wrap gap-2">
           {gestor && <Button variant="secondary" icon={<Download size={16} />} onClick={async () => { const { exportarReservasExcel } = await import('../exports'); exportarReservasExcel(state.reservations); log('Exportou planilha de reservas', `${state.reservations.length} reservas`); notify('Planilha de reservas gerada.'); }}>Exportar Excel</Button>}
-          <Button icon={<Plus size={17} />} onClick={() => { setForm(formVazio()); setNova(true); }}>Nova reserva</Button>
+          <Button icon={<Plus size={17} />} onClick={abrirNova}>Nova reserva</Button>
         </div>}
       />
 
@@ -199,7 +220,7 @@ export function ReservasPage() {
           icon={<CalendarCheck2 size={22} />}
           title="Nenhuma reserva encontrada"
           text={filtro === 'minhas' ? 'Você ainda não possui reservas ativas.' : 'Escolha outra data ou crie uma nova reserva.'}
-          action={<Button size="sm" icon={<Plus size={15} />} onClick={() => { setForm(formVazio()); setNova(true); }}>Nova reserva</Button>}
+          action={<Button size="sm" icon={<Plus size={15} />} onClick={abrirNova}>Nova reserva</Button>}
         />
       ) : (
         <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
@@ -218,12 +239,26 @@ export function ReservasPage() {
                 <p className="mt-1 text-xs font-semibold text-brand-700">{fmtDate(r.data)}</p>
 
                 {!!r.valor && r.valor > 0 && (
-                  <div className="mt-2 flex items-center justify-between gap-2 rounded-lg bg-slate-50 px-2.5 py-2 text-[11px]">
-                    <span className="text-slate-500">Valor: <strong className="text-slate-800">{fmtBRL(r.valor)}</strong></span>
-                    <Badge tone={r.pagamentoStatus === 'pago' ? 'green' : r.pagamentoStatus === 'pendente' ? 'amber' : 'slate'}>
-                      {r.pagamentoStatus === 'pago' ? 'Pago' : r.pagamentoStatus === 'pendente' ? 'Pagamento pendente' : 'Sem cobrança'}
-                    </Badge>
-                  </div>
+                  <>
+                    <div className="mt-2 flex items-center justify-between gap-2 rounded-lg bg-slate-50 px-2.5 py-2 text-[11px]">
+                      <span className="text-slate-500">Valor: <strong className="text-slate-800">{fmtBRL(r.valor)}</strong></span>
+                      <Badge tone={r.pagamentoStatus === 'pago' ? 'green' : r.pagamentoStatus === 'pendente' ? 'amber' : 'slate'}>
+                        {r.pagamentoStatus === 'pago' ? 'Pago' : r.pagamentoStatus === 'pendente' ? 'Pagamento pendente' : 'Sem cobrança'}
+                      </Badge>
+                    </div>
+                    {r.pagamentoStatus === 'pendente' && r.cobrancaModo && (
+                      <p className="mt-1.5 flex items-start gap-1.5 text-[11px] leading-relaxed text-slate-500">
+                        <QrCode size={13} className="mt-0.5 shrink-0 text-brand-500" />
+                        <span>
+                          {r.cobrancaModo === 'mensal'
+                            ? 'Valor entra na próxima cobrança mensal da unidade.'
+                            : r.cobrancaId
+                              ? 'Cobrança à vista gerada — pague ou acompanhe em Pagamentos.'
+                              : 'Cobrança à vista — finalize o Pix na tela Pagamentos.'}
+                        </span>
+                      </p>
+                    )}
+                  </>
                 )}
 
                 <div className="mt-3 space-y-1.5 text-[11px] text-slate-500">
@@ -237,8 +272,19 @@ export function ReservasPage() {
                     {gestor && r.status === 'pendente' && (
                       <Button size="sm" icon={<Check size={14} />} onClick={() => aprovar(r)}>Aprovar</Button>
                     )}
-                    {(gestor || minha) && r.pagamentoStatus === 'pendente' && (
-                      <Button size="sm" variant="success" icon={<Check size={14} />} onClick={() => pagar(r)}>Registrar pagamento</Button>
+                    {gestor && r.pagamentoStatus === 'pendente' && (r.valor ?? 0) > 0 && (
+                      r.cobrancaId ? (
+                        <Button size="sm" variant="secondary" icon={<QrCode size={14} />} onClick={() => navigate('pagamentos')}>Ver cobrança</Button>
+                      ) : (r.cobrancaModo === 'avista' || !r.cobrancaModo) && pagamentosAtivos ? (
+                        <Button size="sm" variant="success" icon={<QrCode size={14} />} onClick={() => void chargeReservation(r.id)}>Gerar cobrança Pix</Button>
+                      ) : null
+                    )}
+                    {!gestor && minha && r.pagamentoStatus === 'pendente' && (r.valor ?? 0) > 0 && r.cobrancaModo !== 'mensal' && (
+                      r.cobrancaId ? (
+                        <Button size="sm" variant="success" icon={<QrCode size={14} />} onClick={() => navigate('pagamentos')}>Pagar com Pix</Button>
+                      ) : pagamentosAtivos ? (
+                        <Button size="sm" variant="success" icon={<QrCode size={14} />} onClick={() => void pagarAgora(r)}>Pagar com Pix</Button>
+                      ) : null
                     )}
                     {podeCancelar && (
                       <Button size="sm" variant="secondary" icon={<X size={14} />} onClick={() => cancelar(r)}>
@@ -293,10 +339,44 @@ export function ReservasPage() {
           </Field>
 
           {cobrancaAtiva && (
-            <div className="flex items-center justify-between rounded-xl border border-brand-200 bg-brand-50 px-3.5 py-3 text-xs text-brand-800">
-              <span className="font-semibold">Valor da reserva</span>
-              <strong className="text-base">{fmtBRL(valorArea(form.area))}</strong>
-            </div>
+            <>
+              <div className="flex items-center justify-between rounded-xl border border-brand-200 bg-brand-50 px-3.5 py-3 text-xs text-brand-800">
+                <span className="font-semibold">Valor da reserva</span>
+                <strong className="text-base">{fmtBRL(valorArea(form.area))}</strong>
+              </div>
+              <div>
+                <p className="mb-1.5 text-xs font-semibold text-slate-600">Como deseja pagar a reserva?</p>
+                <div className="grid gap-2 sm:grid-cols-2">
+                  <button
+                    type="button"
+                    disabled={!pagamentosAtivos}
+                    onClick={() => setForm({ ...form, modoCobranca: 'avista' })}
+                    className={`rounded-xl border px-3 py-2.5 text-left transition disabled:cursor-not-allowed disabled:opacity-50 ${form.modoCobranca === 'avista' ? 'border-brand-500 bg-brand-50 ring-2 ring-brand-500/15' : 'border-slate-200 bg-white hover:border-brand-300'}`}
+                  >
+                    <p className="text-xs font-bold text-slate-800">Pagar à vista agora</p>
+                    <p className="mt-0.5 text-[11px] leading-relaxed text-slate-500">
+                      {pagamentosAtivos ? 'Gera uma cobrança Pix imediata vinculada à reserva.' : 'Disponível após o administrador ativar o recebimento.'}
+                    </p>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setForm({ ...form, modoCobranca: 'mensal' })}
+                    className={`rounded-xl border px-3 py-2.5 text-left transition ${form.modoCobranca === 'mensal' ? 'border-brand-500 bg-brand-50 ring-2 ring-brand-500/15' : 'border-slate-200 bg-white hover:border-brand-300'}`}
+                  >
+                    <p className="text-xs font-bold text-slate-800">Junto com a taxa mensal</p>
+                    <p className="mt-0.5 text-[11px] leading-relaxed text-slate-500">O valor entra na próxima cobrança mensal da unidade.</p>
+                  </button>
+                </div>
+                {form.modoCobranca === 'avista' && pagamentosAtivos && (
+                  <p className="mt-2 text-[11px] leading-relaxed text-slate-500">Ao confirmar, a cobrança Pix é gerada e fica disponível na tela Pagamentos.</p>
+                )}
+                {!pagamentosAtivos && (
+                  <p className="mt-2 text-[11px] leading-relaxed text-amber-700">
+                    O recebimento de pagamentos ainda não foi ativado pelo administrador. A reserva será cobrada junto com a próxima taxa mensal.
+                  </p>
+                )}
+              </div>
+            </>
           )}
 
           {conflito ? (

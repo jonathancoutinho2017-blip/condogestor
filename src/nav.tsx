@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
 import {
-  AlertTriangle, BarChart3, Building, Building2, CalendarDays, Car, ClipboardList,
+  AlertTriangle, Banknote, BarChart3, Building, Building2, CalendarDays, Car, ClipboardList,
   FileText, History, Home, Landmark, LockKeyhole, Megaphone, MessageSquare, Package,
   QrCode, Settings, Shield, ShieldCheck, Siren, UserRound, Users, Vote, Wallet, Wrench, type LucideIcon,
 } from 'lucide-react';
@@ -28,6 +28,7 @@ export const NAV_ITEMS: NavItem[] = [
   { id: 'funcionarios', label: 'Funcionários', icon: ClipboardList, roles: ['sindico', 'admin'], group: 'Gestão' },
   { id: 'documentos', label: 'Documentos', icon: FileText, roles: ALL, group: 'Gestão' },
   { id: 'financeiro', label: 'Financeiro', icon: Wallet, roles: ['sindico', 'morador', 'admin'], group: 'Gestão' },
+  { id: 'pagamentos', label: 'Pagamentos', icon: Banknote, roles: ['sindico', 'morador', 'admin'], group: 'Gestão' },
   { id: 'manutencao', label: 'Manutenção', icon: Wrench, roles: ['sindico', 'admin'], group: 'Gestão' },
   { id: 'servicos', label: 'Meus serviços', icon: ClipboardList, roles: ['prestador'], group: 'Gestão' },
   { id: 'assembleias', label: 'Assembleias', icon: Landmark, roles: ['sindico', 'morador', 'admin'], group: 'Gestão' },

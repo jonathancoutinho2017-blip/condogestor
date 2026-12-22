@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
 import {
-  AlertTriangle, ArrowRight, BarChart3, Bell, Building2, CalendarDays, Car, CheckCircle2,
+  AlertTriangle, ArrowRight, Banknote, BarChart3, Bell, Building2, CalendarDays, Car, CheckCircle2,
   ChevronRight, ClipboardList, Clock, FileText, History, Landmark, LockKeyhole, Megaphone,
   MessageSquare, Package, QrCode, Settings, ShieldCheck, Siren, Users, Wallet, Wrench,
 } from 'lucide-react';
@@ -9,7 +9,7 @@ import { useNav } from '../nav';
 import { useApp } from '../store';
 import type { Role } from '../types';
 import { Avatar, Badge, BarChart, Button, Card, Progress, Row, SectionTitle, StatCard, type Tone } from '../ui';
-import { fmtBRL, fmtDate, fmtShort, todayISO } from '../utils';
+import { fmtBRL, fmtDate, fmtShort, situacaoCobranca, todayISO } from '../utils';
 import { EmergencyButton } from './Portaria';
 
 function Welcome({ name, unit, block, role }: { name: string; unit?: string; block?: string; role: Role }) {
@@ -58,7 +58,13 @@ export function DashboardPage() {
   const entries = state.movements.filter((m) => m.data === T && m.tipo === 'entrada').length;
   const exits = state.movements.filter((m) => m.data === T && m.tipo === 'saída').length;
   const expenses = state.expenses.reduce((s, e) => s + e.valor, 0);
-  const revenue = state.units.length * 420;
+  // Receita realizada = cobranças confirmadas pelo síndico/admin; vencidas alimentam a inadimplência.
+  const chargesValidas = state.charges.filter((c) => c.status !== 'cancelado');
+  const revenue = chargesValidas.filter((c) => situacaoCobranca(c) === 'pago').reduce((s, c) => s + c.valor, 0);
+  const unidadesVencidas = new Set(chargesValidas.filter((c) => situacaoCobranca(c) === 'vencido').map((c) => c.unidade)).size;
+  const totalUnidades = state.units.length || condo.unidades;
+  const inadimplenciaPct = totalUnidades > 0 ? `${((unidadesVencidas / totalUnidades) * 100).toFixed(1).replace('.', ',')}%` : '0,0%';
+  const cobrancasAbertas = chargesValidas.filter((c) => situacaoCobranca(c) !== 'pago').length;
   const unread = state.messages.filter((m) => m.para === session.userId && !m.lida).length;
   const unreadNotices = state.notices.filter((n) => !n.lidaPor.includes(session.userId)).length;
 
@@ -81,6 +87,7 @@ export function DashboardPage() {
             <QuickCard icon={<Users size={22} />} title="Visitantes" subtitle="Gerar convite digital" tone="violet" onClick={() => navigate('convites')} />
             <QuickCard icon={<AlertTriangle size={22} />} title="Ocorrências" subtitle="Registrar problemas" tone="amber" onClick={() => navigate('ocorrencias')} />
             <QuickCard icon={<Wallet size={22} />} title="Financeiro" subtitle="Boletos e pagamentos" tone="green" onClick={() => navigate('financeiro')} />
+            <QuickCard icon={<Banknote size={22} />} title="Pagamentos" subtitle="Pix e cobranças da unidade" tone="green" badge={cobrancasAbertas ? `${cobrancasAbertas} em aberto` : undefined} onClick={() => navigate('pagamentos')} />
             <QuickCard icon={<MessageSquare size={22} />} title="Mensagens" subtitle="Comunicação interna" badge={unread ? String(unread) : undefined} onClick={() => navigate('mensagens')} />
             {session.kind === 'proprietario' && (
               <QuickCard icon={<Landmark size={22} />} title="Votações patrimoniais" subtitle="Decisões de proprietários" tone="violet" onClick={() => navigate('assembleias')} />
@@ -116,7 +123,7 @@ export function DashboardPage() {
         <>
           <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
             <StatCard label="Ocorrências abertas" value={openOcc} hint="Requerem acompanhamento" icon={<AlertTriangle size={18} />} tone="amber" />
-            <StatCard label="Inadimplência" value="6,2%" hint="3 unidades em atraso" icon={<Wallet size={18} />} tone="red" />
+            <StatCard label="Inadimplência" value={inadimplenciaPct} hint={unidadesVencidas ? `${unidadesVencidas} unidade(s) com cobrança vencida` : 'Nenhuma cobrança vencida'} icon={<Wallet size={18} />} tone="red" />
             <StatCard label="Reservas no mês" value={monthRes} hint="Espaços comuns" icon={<CalendarDays size={18} />} tone="blue" />
             <StatCard label="Encomendas pendentes" value={pendingPkg} hint="Aguardando retirada" icon={<Package size={18} />} tone="green" />
           </div>
@@ -124,7 +131,7 @@ export function DashboardPage() {
             <Card className="p-4 lg:col-span-2">
               <SectionTitle title="Resumo financeiro" action={<button onClick={() => navigate('financeiro')} className="text-xs font-semibold text-brand-600 hover:underline">Ver detalhes</button>} />
               <div className="mb-4 grid grid-cols-1 gap-3 sm:grid-cols-3">
-                <div className="rounded-xl bg-emerald-50 p-3"><p className="text-[11px] text-emerald-700">Receitas</p><p className="text-base font-extrabold text-emerald-800 sm:text-lg">{fmtBRL(revenue)}</p></div>
+                <div className="rounded-xl bg-emerald-50 p-3"><p className="text-[11px] text-emerald-700">Receitas recebidas</p><p className="text-base font-extrabold text-emerald-800 sm:text-lg">{fmtBRL(revenue)}</p></div>
                 <div className="rounded-xl bg-rose-50 p-3"><p className="text-[11px] text-rose-700">Despesas</p><p className="text-base font-extrabold text-rose-800 sm:text-lg">{fmtBRL(expenses)}</p></div>
                 <div className="rounded-xl bg-blue-50 p-3"><p className="text-[11px] text-blue-700">Saldo</p><p className="text-base font-extrabold text-blue-800 sm:text-lg">{fmtBRL(revenue - expenses)}</p></div>
               </div>
@@ -150,6 +157,7 @@ export function DashboardPage() {
             <SectionTitle title="Ações rápidas" />
             <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-6">
               <QuickCard icon={<Megaphone size={20} />} title="Comunicados" subtitle="Publicar aviso" onClick={() => navigate('comunicados')} />
+              <QuickCard icon={<Banknote size={20} />} title="Pagamentos" subtitle="Cobranças e Pix" badge={cobrancasAbertas ? `${cobrancasAbertas} em aberto` : undefined} tone="green" onClick={() => navigate('pagamentos')} />
               <QuickCard icon={<AlertTriangle size={20} />} title="Ocorrências" subtitle="Analisar chamados" tone="amber" onClick={() => navigate('ocorrencias')} />
               <QuickCard icon={<Wrench size={20} />} title="Manutenção" subtitle="Ordens de serviço" tone="violet" onClick={() => navigate('manutencao')} />
               <QuickCard icon={<Users size={20} />} title="Moradores" subtitle="Cadastros e unidades" onClick={() => navigate('moradores')} />

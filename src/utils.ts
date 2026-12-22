@@ -33,8 +33,24 @@ export const randomToken = () =>
 export const statusTone = (s: string) =>
   /conclu|resolv|retirado|confirmad|pago|ativo|aprovad/i.test(s)
     ? 'green'
-    : /cancel|urgente|alta|encerrad|inadimpl|pendente/i.test(s)
+    : /cancel|urgente|alta|encerrad|inadimpl|pendente|vencid/i.test(s)
       ? 'red'
       : /andamento|aguard|aberto|aberta/i.test(s)
         ? 'amber'
         : 'slate';
+
+export type SituacaoCobranca = 'pendente' | 'pago' | 'vencido' | 'cancelado';
+
+/** Situação efetiva da cobrança: pendente com vencimento passado é exibida como vencida. */
+export const situacaoCobranca = (c: { status: string; vencimento: string }): SituacaoCobranca => {
+  if (c.status === 'pago') return 'pago';
+  if (c.status === 'cancelado') return 'cancelado';
+  return c.vencimento < todayISO() ? 'vencido' : 'pendente';
+};
+
+export const fmtCompetencia = (competencia: string) => {
+  const [ano, mes] = competencia.split('-').map(Number);
+  if (!ano || !mes) return competencia;
+  const texto = new Date(Date.UTC(ano, mes - 1, 1)).toLocaleDateString('pt-BR', { month: 'long', year: 'numeric', timeZone: 'UTC' });
+  return texto.charAt(0).toUpperCase() + texto.slice(1);
+};
