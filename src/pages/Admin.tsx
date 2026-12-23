@@ -245,7 +245,7 @@ export function AdminPage() {
           <Field label="Taxa condominial mensal (R$)" hint="Aplicada às unidades sem valor específico.">
             <input className={inputClass} value={taxaCondominial} inputMode="decimal" onChange={(e) => setTaxaCondominial(e.target.value.replace(/[^0-9.,]/g, ''))} placeholder="0,00" />
           </Field>
-          <Field label="Dia de vencimento" hint="Entre 1 e 31; ajustado ao último dia do mês quando necessário.">
+          <Field label="Dia de vencimento" hint="Entre 1 e 31; ajustado ao último dia do mês e, se cair em sábado ou domingo, para a segunda-feira seguinte.">
             <input className={inputClass} type="number" min={1} max={31} value={diaVencimento} onChange={(e) => setDiaVencimento(e.target.value)} />
           </Field>
         </div>

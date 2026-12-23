@@ -9,8 +9,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { accounts, condo, condominios, seed } from '../src/data';
 import { gerarPixPayload } from '../src/pix';
-import type { Charge, ChargeItem, Invite, Movement, PixKeyType, Reservation, Role, Setting, Unit } from '../src/types';
-import { fmtBRL, nowTime, todayISO } from '../src/utils';
+import { assinaturasDaUnidade } from '../src/notificacoes';
+import type { Charge, ChargeEvento, ChargeItem, Invite, Movement, PixKeyType, Reservation, Role, Setting, Unit } from '../src/types';
+import { fmtBRL, nowTime, todayISO, vencimentoDaCompetencia } from '../src/utils';
 
 const PORT = Number(process.env.PORT || 3001);
 const SECRET = process.env.JWT_SECRET || 'condogestor-desenvolvimento-troque-em-producao';
@@ -322,13 +323,6 @@ function competenciaValida(valor: string) {
   return /^\d{4}-(0[1-9]|1[0-2])$/.test(valor);
 }
 
-function vencimentoDaCompetencia(competencia: string, dia: number) {
-  const [ano, mes] = competencia.split('-').map(Number);
-  const ultimoDia = new Date(Date.UTC(ano, mes, 0)).getUTCDate();
-  const vencimento = Math.min(Math.max(1, Math.floor(dia) || 10), ultimoDia);
-  return `${competencia}-${String(vencimento).padStart(2, '0')}`;
-}
-
 function criarCobranca(condoId: string, dados: {
   unidade: string;
   competencia: string;
@@ -338,15 +332,30 @@ function criarCobranca(condoId: string, dados: {
   vencimento: string;
   itens: ChargeItem[];
   reservaId?: string;
-}): Charge {
+}, criadoPor?: string): Charge {
+  const criadoEm = new Date().toISOString();
   const charge: Charge = {
     id: `cob-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
     status: 'pendente',
-    criadoEm: new Date().toISOString(),
+    criadoEm,
+    eventos: [{ em: criadoEm, tipo: 'criada', descricao: 'Cobrança gerada', ...(criadoPor ? { por: criadoPor } : {}) }],
     ...dados,
   };
   insertRecord.run('charges', charge.id, condoId, JSON.stringify(charge));
   return charge;
+}
+
+/** Trilha da cobrança; cobranças antigas (sem eventos) têm a linha do tempo derivada dos campos. */
+function eventosDaCobranca(charge: Charge): ChargeEvento[] {
+  if (charge.eventos?.length) return [...charge.eventos];
+  const eventos: ChargeEvento[] = [{ em: charge.criadoEm, tipo: 'criada', descricao: 'Cobrança gerada' }];
+  if (charge.status === 'pago' && charge.pagoEm) {
+    eventos.push({ em: charge.pagoEm, tipo: 'paga', descricao: 'Pagamento confirmado', ...(charge.confirmadoPor ? { por: charge.confirmadoPor } : {}) });
+  }
+  if (charge.status === 'cancelado') {
+    eventos.push({ em: charge.canceladoEm ?? charge.criadoEm, tipo: 'cancelada', descricao: 'Cobrança cancelada', ...(charge.canceladoPor ? { por: charge.canceladoPor } : {}) });
+  }
+  return eventos;
 }
 
 function diasAFrente(dias: number) {
@@ -358,22 +367,40 @@ function dataBR(iso: string) {
   return ano && mes && dia ? `${dia}/${mes}/${ano}` : String(iso ?? '');
 }
 
-async function enviarPush(condoId: string, titulo: string, mensagem: string, url = '/') {
-  const linhas = db.prepare('SELECT subscription FROM push_subscriptions WHERE condo_id = ?').all(condoId) as { subscription: string }[];
-  if (!linhas.length) return 0;
+async function enviarPushPara(assinaturas: string[], titulo: string, mensagem: string, url: string) {
   let enviados = 0;
-  await Promise.allSettled(linhas.map(async (linha) => {
+  await Promise.allSettled(assinaturas.map(async (subscription) => {
     try {
-      await webpush.sendNotification(JSON.parse(linha.subscription), JSON.stringify({ title: titulo, body: mensagem, url }));
+      await webpush.sendNotification(JSON.parse(subscription), JSON.stringify({ title: titulo, body: mensagem, url }));
       enviados += 1;
     } catch (e) {
       const status = (e as { statusCode?: number }).statusCode;
       if (status === 404 || status === 410) {
-        db.prepare('DELETE FROM push_subscriptions WHERE subscription = ?').run(linha.subscription);
+        db.prepare('DELETE FROM push_subscriptions WHERE subscription = ?').run(subscription);
       }
     }
   }));
   return enviados;
+}
+
+async function enviarPush(condoId: string, titulo: string, mensagem: string, url = '/') {
+  const linhas = db.prepare('SELECT subscription FROM push_subscriptions WHERE condo_id = ?').all(condoId) as { subscription: string }[];
+  if (!linhas.length) return 0;
+  return enviarPushPara(linhas.map((linha) => linha.subscription), titulo, mensagem, url);
+}
+
+/** Aviso de cobrança/pagamento apenas para os moradores da unidade (melhor esforço, não bloqueia a resposta). */
+function notificarUnidade(condoId: string, unidade: string, titulo: string, mensagem: string) {
+  const linhas = db.prepare(`
+    SELECT ps.subscription, u.role AS papel, u.unit AS unidade, u.block AS bloco, u.active AS ativo
+    FROM push_subscriptions ps JOIN users u ON u.id = ps.user_id
+    WHERE ps.condo_id = ?
+  `).all(condoId) as { subscription: string; papel: string; unidade: string | null; bloco: string | null; ativo: number }[];
+  const assinaturas = assinaturasDaUnidade(
+    linhas.map((l) => ({ subscription: l.subscription, papel: l.papel, unidade: l.unidade, bloco: l.bloco, ativo: Number(l.ativo) === 1 })),
+    unidade,
+  );
+  if (assinaturas.length) void enviarPushPara(assinaturas, titulo, mensagem, '/pagamentos');
 }
 
 app.get('/api/health', (_req, res) => res.json({ ok: true, service: 'condogestor-api' }));
@@ -866,6 +893,9 @@ app.post('/api/push/test', auth, async (req: AuthedRequest, res) => {
 const PIX_TIPOS: PixKeyType[] = ['cpf', 'cnpj', 'email', 'telefone', 'aleatoria'];
 type FormaPagamento = NonNullable<Charge['formaPagamento']>;
 const FORMAS_PAGAMENTO: FormaPagamento[] = ['pix', 'dinheiro', 'transferencia', 'outro'];
+const FORMA_LABEL: Record<FormaPagamento, string> = {
+  pix: 'Pix', dinheiro: 'Dinheiro', transferencia: 'Transferência bancária', outro: 'Outro',
+};
 
 function normalizarChavePix(tipo: PixKeyType, bruta: string): { chave?: string; erro?: string } {
   const valor = bruta.trim();
@@ -1001,11 +1031,15 @@ app.post('/api/payments/charges/generate', auth, (req: AuthedRequest, res) => {
     const descricao = taxa > 0
       ? (reservasDaUnidade.length ? `Taxa condominial + ${reservasDaUnidade.length} reserva(s)` : 'Taxa condominial')
       : `Reserva de área · ${reservasDaUnidade.map((r) => r.area).join(', ')}`;
-    const charge = criarCobranca(condoId, { unidade: codigo, competencia, tipo: 'taxa', descricao, valor, vencimento, itens });
+    const charge = criarCobranca(condoId, { unidade: codigo, competencia, tipo: 'taxa', descricao, valor, vencimento, itens }, user.name);
     criadas.push(charge);
     for (const r of reservasDaUnidade) {
       atualizarRegistro(condoId, 'reservations', { ...r, cobrancaId: charge.id, cobrancaModo: 'mensal' as const, pagamentoStatus: 'pendente' as const });
     }
+    notificarUnidade(
+      condoId, codigo, 'Nova cobrança disponível',
+      `${descricao} · ${fmtBRL(valor)} · vencimento ${dataBR(vencimento)}. Pague por Pix na tela Pagamentos.`,
+    );
   }
 
   const total = Math.round(criadas.reduce((soma, c) => soma + c.valor, 0) * 100) / 100;
@@ -1050,11 +1084,17 @@ app.post('/api/payments/reservations/:id/charge', auth, (req: AuthedRequest, res
     vencimento,
     itens: [{ tipo: 'reserva', descricao: `Reserva de ${reserva.area} em ${dataBR(reserva.data)}`, valor, reservaId: reserva.id }],
     reservaId: reserva.id,
-  });
+  }, user.name);
   atualizarRegistro(condoId, 'reservations', {
     ...reserva, valor, cobrancaId: charge.id, cobrancaModo: 'avista' as const, pagamentoStatus: 'pendente' as const,
   });
   addAudit(user, condoId, 'Gerou cobrança de reserva', `${reserva.unidade} · ${reserva.area} · ${fmtBRL(valor)}`);
+  if (!ehDono) {
+    notificarUnidade(
+      condoId, reserva.unidade, 'Nova cobrança de reserva',
+      `${reserva.area} em ${dataBR(reserva.data)} · ${fmtBRL(valor)} · vencimento ${dataBR(vencimento)}.`,
+    );
+  }
   res.status(201).json(charge);
 });
 
@@ -1080,13 +1120,18 @@ app.post('/api/payments/charges/:id/confirm', auth, (req: AuthedRequest, res) =>
   const body = (req.body ?? {}) as { observacao?: unknown; formaPagamento?: unknown };
   const forma = FORMAS_PAGAMENTO.includes(body.formaPagamento as FormaPagamento) ? (body.formaPagamento as FormaPagamento) : 'pix';
   const observacao = typeof body.observacao === 'string' ? body.observacao.trim().slice(0, 300) : '';
+  const pagoEm = new Date().toISOString();
   const atualizada: Charge = {
     ...charge,
     status: 'pago',
-    pagoEm: new Date().toISOString(),
+    pagoEm,
     confirmadoPor: user.name,
     formaPagamento: forma,
     ...(observacao ? { observacao } : {}),
+    eventos: [
+      ...eventosDaCobranca(charge),
+      { em: pagoEm, tipo: 'paga', descricao: `Pagamento confirmado · ${FORMA_LABEL[forma]}`, por: user.name },
+    ],
   };
   atualizarRegistro(condoId, 'charges', atualizada);
 
@@ -1104,6 +1149,10 @@ app.post('/api/payments/charges/:id/confirm', auth, (req: AuthedRequest, res) =>
     user, condoId, 'Confirmou pagamento',
     `${charge.unidade} · ${charge.descricao} · ${fmtBRL(charge.valor)}${observacao ? ` · ${observacao}` : ''}`,
   );
+  notificarUnidade(
+    condoId, charge.unidade, 'Pagamento confirmado',
+    `${charge.descricao} · ${fmtBRL(charge.valor)} · ${FORMA_LABEL[forma]}. Obrigado!`,
+  );
   res.json(atualizada);
 });
 
@@ -1116,7 +1165,17 @@ app.post('/api/payments/charges/:id/cancel', auth, (req: AuthedRequest, res) => 
   if (charge.status === 'pago') return res.status(409).json({ error: 'Cobrança paga não pode ser cancelada.' });
   if (charge.status === 'cancelado') return res.status(409).json({ error: 'Esta cobrança já está cancelada.' });
 
-  const atualizada: Charge = { ...charge, status: 'cancelado' };
+  const canceladoEm = new Date().toISOString();
+  const atualizada: Charge = {
+    ...charge,
+    status: 'cancelado',
+    canceladoEm,
+    canceladoPor: user.name,
+    eventos: [
+      ...eventosDaCobranca(charge),
+      { em: canceladoEm, tipo: 'cancelada', descricao: 'Cobrança cancelada', por: user.name },
+    ],
+  };
   atualizarRegistro(condoId, 'charges', atualizada);
   for (const r of lerColecao<Reservation>(condoId, 'reservations')) {
     if (r.cobrancaId === charge.id) {
@@ -1128,6 +1187,10 @@ app.post('/api/payments/charges/:id/cancel', auth, (req: AuthedRequest, res) => 
     }
   }
   addAudit(user, condoId, 'Cancelou cobrança', `${charge.unidade} · ${charge.descricao} · ${fmtBRL(charge.valor)}`);
+  notificarUnidade(
+    condoId, charge.unidade, 'Cobrança cancelada',
+    `${charge.descricao} · ${fmtBRL(charge.valor)}. Fale com a administração em caso de dúvida.`,
+  );
   res.json(atualizada);
 });
 

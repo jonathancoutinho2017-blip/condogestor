@@ -144,6 +144,75 @@ export function exportarPagamentosExcel(cobrancas: Charge[]) {
   XLSX.writeFile(livro, 'condogestor-pagamentos.xlsx');
 }
 
+export function exportarComprovantePagamento(cobranca: Charge) {
+  const doc = new jsPDF({ unit: 'mm', format: 'a4' });
+  cabecalho(doc, 'Comprovante de Pagamento', `CondoGestor · Emitido em ${new Date().toLocaleString('pt-BR')}`);
+
+  doc.setFillColor(240, 253, 244);
+  doc.setDrawColor(187, 247, 208);
+  doc.roundedRect(14, 38, 182, 26, 3, 3, 'FD');
+  doc.setTextColor(22, 101, 52);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(20);
+  doc.text(fmtBRL(cobranca.valor), 20, 50);
+  doc.setFontSize(10);
+  doc.text(`Pago · Unidade ${cobranca.unidade}`, 20, 57);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8.5);
+  doc.text(cobranca.descricao, 190, 46, { align: 'right', maxWidth: 85 });
+  doc.text(`${fmtCompetencia(cobranca.competencia)} · vencimento ${fmtDate(cobranca.vencimento)}`, 190, 57, { align: 'right' });
+  doc.setTextColor(40, 40, 40);
+
+  autoTable(doc, {
+    startY: 70,
+    head: [['Campo', 'Informação']],
+    body: [
+      ['Unidade', cobranca.unidade],
+      ['Competência', fmtCompetencia(cobranca.competencia)],
+      ['Tipo', cobranca.tipo === 'taxa' ? 'Cobrança mensal' : 'Reserva de área'],
+      ['Descrição', cobranca.descricao],
+      ['Forma de pagamento', FORMA_PAGAMENTO[cobranca.formaPagamento ?? 'pix'] ?? '—'],
+      ['Pago em', cobranca.pagoEm ? new Date(cobranca.pagoEm).toLocaleString('pt-BR') : '—'],
+      ['Confirmado por', cobranca.confirmadoPor ?? '—'],
+      ['Observação', cobranca.observacao || '—'],
+      ['Identificador', cobranca.id],
+    ],
+    theme: 'grid',
+    headStyles: { fillColor: AZUL, textColor: 255, fontSize: 9 },
+    bodyStyles: { fontSize: 9 },
+    columnStyles: { 0: { cellWidth: 45, fontStyle: 'bold' } },
+    margin: { left: 14, right: 14 },
+  });
+
+  const itens = cobranca.itens ?? [];
+  let finalY = (doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY ?? 120;
+  if (itens.length) {
+    autoTable(doc, {
+      startY: finalY + 8,
+      head: [['Itens da cobrança', 'Valor']],
+      body: itens.map((item) => [item.descricao, fmtBRL(item.valor)]),
+      foot: [['Total pago', fmtBRL(cobranca.valor)]],
+      theme: 'grid',
+      headStyles: { fillColor: AZUL, textColor: 255, fontSize: 9 },
+      bodyStyles: { fontSize: 9 },
+      footStyles: { fillColor: [240, 253, 244], textColor: [22, 101, 52], fontStyle: 'bold', fontSize: 9 },
+      columnStyles: { 1: { halign: 'right', cellWidth: 35 } },
+      margin: { left: 14, right: 14 },
+    });
+    finalY = (doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY ?? finalY;
+  }
+
+  doc.setFontSize(8);
+  doc.setTextColor(100, 100, 100);
+  doc.text(
+    'Comprovante emitido pelo CondoGestor. A baixa foi confirmada manualmente por um responsável do condomínio após a verificação do recebimento.',
+    14, Math.min(finalY + 12, 278), { maxWidth: 182 },
+  );
+  rodape(doc);
+  const sufixo = `${cobranca.unidade}-${cobranca.competencia}`.replace(/[^A-Za-z0-9_-]/g, '');
+  doc.save(`condogestor-comprovante-${sufixo}.pdf`);
+}
+
 export function exportarAuditoriaPDF(audit: AuditEntry[]) {
   const doc = new jsPDF({ unit: 'mm', format: 'a4' });
   cabecalho(doc, 'Relatório de Auditoria', `CondoGestor · ${audit.length} ações registradas`);

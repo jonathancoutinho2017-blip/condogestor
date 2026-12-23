@@ -114,6 +114,13 @@ export interface ChargeItem {
   reservaId?: string;
 }
 
+export interface ChargeEvento {
+  em: string;
+  tipo: 'criada' | 'paga' | 'cancelada';
+  descricao: string;
+  por?: string;
+}
+
 export interface Charge {
   id: string;
   unidade: string;
@@ -130,6 +137,9 @@ export interface Charge {
   confirmadoPor?: string;
   formaPagamento?: 'pix' | 'dinheiro' | 'transferencia' | 'outro';
   observacao?: string;
+  canceladoEm?: string;
+  canceladoPor?: string;
+  eventos?: ChargeEvento[];
 }
 
 export interface Invite {

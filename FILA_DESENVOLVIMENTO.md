@@ -7,6 +7,7 @@ Itens solicitados e ainda não iniciados, em ordem de prioridade. Cada item só 
 - **Status:** **Fase 1 concluída em 22/12/2026** (Pix estático + baixa manual, sem custo). **Fase 2 em fila** (boleto registrado + Pix automático) — aguarda contratação de PSP/banco e credenciais.
 - **Solicitado em:** 21/12/2026
 - **Fase 1 entregue em:** 22/12/2026 (ver `RETOMADA.md`, item 23)
+- **Fase 1.1 entregue em:** 23/12/2026 (ver `RETOMADA.md`, item 24)
 - **Prioridade:** alta (impacta receita e inadimplência)
 - **Resumo da solicitação:** implementar pagamento via Pix e boleto dentro do app. O administrador cadastra os dados da conta que receberá os pagamentos da taxa de condomínio e das áreas reservadas. O morador pode pagar a taxa da área reservada à vista ou junto com a taxa mensal do condomínio. O síndico fiscaliza os pagamentos.
 
@@ -61,7 +62,7 @@ Itens solicitados e ainda não iniciados, em ordem de prioridade. Cada item só 
 
 ### Fases e dependências
 
-- **Fase 1 — sem custo, sem provedor externo:** configuração da conta/chave Pix, taxa condominial, escolha à vista ou mensal nas reservas, cobranças, Pix estático (BR Code EMV gerado localmente com QR e copia e cola), baixa manual pelo síndico, painel de fiscalização, integração financeira, auditoria e testes.
+- **Fase 1 — sem custo, sem provedor externo:** configuração da conta/chave Pix, taxa condominial, escolha à vista ou mensal nas reservas, cobranças, Pix estático (BR Code EMV gerado localmente com QR e copia e cola), baixa manual pelo síndico, painel de fiscalização, integração financeira, auditoria e testes. **Fase 1.1 (23/12):** trilha/histórico da cobrança em Detalhes, comprovante de pagamento em PDF, vencimento mensal em dia útil (sábado/domingo → segunda-feira) e notificação push por unidade (melhor esforço) para moradores ativos.
 - **Fase 2 — com provedor de pagamentos (PSP):** boleto registrado (linha digitável + PDF), Pix dinâmico com baixa automática por webhook, conciliação e reembolso/cancelamento. **Depende de contratação e credenciais de um PSP/banco** (ex.: Asaas, Mercado Pago, Efí, Iugu ou banco com API de cobrança); pode ter custo por boleto/Pix e exige definição de qual conta/ambiente usar. Sem provedor não existe boleto válido; por isso o boleto fica na Fase 2, enquanto o Pix estático e a fiscalização já funcionam na Fase 1.
 
 ### Critérios de aceite
@@ -91,10 +92,10 @@ Itens solicitados e ainda não iniciados, em ordem de prioridade. Cada item só 
 ### Pontos em aberto para a Fase 2
 
 - Qual provedor/banco será usado para boleto e Pix dinâmico (e quem absorve as tarifas).
-- Regras de multa/juros por atraso, vencimento em fim de semana e cancelamento de reserva já paga.
+- Regras de multa/juros por atraso e cancelamento de reserva já paga (definir regras de negócio).
 - Se o boleto será emitido por competência individual ou agrupando taxa + reservas da mesma unidade.
-- Necessidade de recibo/comprovante e se haverá notificação (push/e-mail) de cobrança e pagamento.
-- Quem pode dar baixa manual além do síndico (administrador também?).
+- Necessidade de notificação por e-mail (serviço pago/SMTP) além da push por unidade já entregue na Fase 1.1.
+- Quem pode dar baixa manual além do síndico (administrador também? — na Fase 1 já está síndico e administrador).
 
 ### Fora de escopo desta entrega
 

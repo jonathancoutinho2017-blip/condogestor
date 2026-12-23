@@ -54,3 +54,23 @@ export const fmtCompetencia = (competencia: string) => {
   const texto = new Date(Date.UTC(ano, mes - 1, 1)).toLocaleDateString('pt-BR', { month: 'long', year: 'numeric', timeZone: 'UTC' });
   return texto.charAt(0).toUpperCase() + texto.slice(1);
 };
+
+/** Sábado ou domingo é prorrogado para a segunda-feira seguinte (datas ISO AAAA-MM-DD). */
+export const ajustarDiaUtil = (iso: string) => {
+  const [ano, mes, dia] = iso.split('-').map(Number);
+  if (!ano || !mes || !dia) return iso;
+  const data = new Date(Date.UTC(ano, mes - 1, dia));
+  const semana = data.getUTCDay();
+  if (semana === 6) data.setUTCDate(data.getUTCDate() + 2);
+  else if (semana === 0) data.setUTCDate(data.getUTCDate() + 1);
+  return data.toISOString().slice(0, 10);
+};
+
+/** Vencimento da competência (AAAA-MM) no dia configurado, limitado ao último dia do mês e ajustado para dia útil. */
+export const vencimentoDaCompetencia = (competencia: string, dia: number) => {
+  const [ano, mes] = competencia.split('-').map(Number);
+  if (!ano || !mes) return `${competencia}-01`;
+  const ultimoDia = new Date(Date.UTC(ano, mes, 0)).getUTCDate();
+  const vencimento = Math.min(Math.max(1, Math.floor(dia) || 10), ultimoDia);
+  return ajustarDiaUtil(`${competencia}-${String(vencimento).padStart(2, '0')}`);
+};

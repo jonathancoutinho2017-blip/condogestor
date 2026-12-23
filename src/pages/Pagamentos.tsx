@@ -1,11 +1,11 @@
 import { useMemo, useState } from 'react';
 import {
-  AlertTriangle, Ban, CalendarDays, CheckCircle2, Clock, Copy, Download, FileText, Info,
+  AlertTriangle, Ban, CalendarDays, CheckCircle2, Clock, Copy, Download, FileText, History, Info,
   QrCode, Receipt, RefreshCw, ShieldCheck, TrendingUp, Wallet,
 } from 'lucide-react';
 import { useNav } from '../nav';
 import { useApp } from '../store';
-import type { Charge, GenerateChargesResult } from '../types';
+import type { Charge, ChargeEvento, GenerateChargesResult } from '../types';
 import {
   Badge, Button, Card, Empty, Field, Modal, PageHeader, QRCode, SectionTitle, StatCard,
   Tabs, inputClass, type Tone,
@@ -31,6 +31,32 @@ const SITUACAO_META: Record<SituacaoCobranca, { label: string; tone: Tone }> = {
 type AbaMorador = 'abertas' | 'pagas' | 'todas';
 type FiltroStatus = 'todas' | SituacaoCobranca;
 type FiltroTipo = 'todos' | Charge['tipo'];
+
+const EVENTO_ESTILO: Record<ChargeEvento['tipo'], { bolinha: string; titulo: string }> = {
+  criada: { bolinha: 'bg-sky-500', titulo: 'text-slate-700' },
+  paga: { bolinha: 'bg-emerald-500', titulo: 'text-emerald-700' },
+  cancelada: { bolinha: 'bg-rose-500', titulo: 'text-rose-700' },
+};
+
+const fmtDataHora = (iso?: string) => (iso ? new Date(iso).toLocaleString('pt-BR') : '—');
+
+/** Trilha da cobrança; cobranças antigas (sem eventos) têm a linha do tempo derivada dos campos. */
+function eventosDaCobranca(c: Charge): ChargeEvento[] {
+  if (c.eventos?.length) return [...c.eventos].sort((a, b) => (a.em || '').localeCompare(b.em || ''));
+  const eventos: ChargeEvento[] = [{ em: c.criadoEm, tipo: 'criada', descricao: 'Cobrança gerada' }];
+  if (c.status === 'pago' && c.pagoEm) {
+    eventos.push({
+      em: c.pagoEm,
+      tipo: 'paga',
+      descricao: `Pagamento confirmado · ${FORMA_LABEL[c.formaPagamento ?? 'pix'] ?? c.formaPagamento ?? ''}`,
+      por: c.confirmadoPor,
+    });
+  }
+  if (c.status === 'cancelado') {
+    eventos.push({ em: c.canceladoEm ?? '', tipo: 'cancelada', descricao: 'Cobrança cancelada', por: c.canceladoPor });
+  }
+  return eventos;
+}
 
 export function PagamentosPage() {
   const {
@@ -68,6 +94,7 @@ export function PagamentosPage() {
   const [processando, setProcessando] = useState(false);
 
   const [cancelTarget, setCancelTarget] = useState<Charge | null>(null);
+  const [detalheTarget, setDetalheTarget] = useState<Charge | null>(null);
 
   const charges = state.charges;
 
@@ -221,6 +248,12 @@ export function PagamentosPage() {
     notify('Planilha de pagamentos em Excel gerada.');
   };
 
+  const baixarComprovante = async (c: Charge) => {
+    const { exportarComprovantePagamento } = await import('../exports');
+    exportarComprovantePagamento(c);
+    notify('Comprovante de pagamento em PDF gerado.');
+  };
+
   const cardCobranca = (c: Charge) => {
     const situacao = situacaoCobranca(c);
     const meta = SITUACAO_META[situacao];
@@ -254,23 +287,32 @@ export function PagamentosPage() {
                 </p>
               )}
               {c.status === 'cancelado' && (
-                <p className="mt-2 text-[11px] text-slate-400">Cobrança cancelada. Reservas vinculadas voltam a ficar pendentes.</p>
+                <p className="mt-2 text-[11px] text-slate-400">
+                  Cobrança cancelada{c.canceladoPor ? ` por ${c.canceladoPor}` : ''}{c.canceladoEm ? ` em ${fmtDataHora(c.canceladoEm)}` : ''}.
+                  Reservas vinculadas voltam a ficar pendentes.
+                </p>
               )}
             </div>
           </div>
           <div className="flex shrink-0 flex-col gap-2 sm:items-end">
             <p className="text-lg font-extrabold tracking-tight text-slate-900">{fmtBRL(c.valor)}</p>
-            {pendente && (
-              gestor ? (
-                <div className="flex flex-wrap gap-2">
-                  <Button size="sm" variant="secondary" icon={<QrCode size={14} />} onClick={() => void abrirPix(c)}>Pix</Button>
-                  <Button size="sm" variant="success" icon={<CheckCircle2 size={14} />} onClick={() => abrirConfirmar(c)}>Confirmar</Button>
-                  <Button size="sm" variant="ghost" icon={<Ban size={14} />} onClick={() => setCancelTarget(c)}>Cancelar</Button>
-                </div>
-              ) : (
-                <Button size="sm" icon={<QrCode size={14} />} onClick={() => void abrirPix(c)}>Pagar com Pix</Button>
-              )
-            )}
+            <div className="flex flex-wrap gap-2 sm:justify-end">
+              {pendente && (
+                gestor ? (
+                  <>
+                    <Button size="sm" variant="secondary" icon={<QrCode size={14} />} onClick={() => void abrirPix(c)}>Pix</Button>
+                    <Button size="sm" variant="success" icon={<CheckCircle2 size={14} />} onClick={() => abrirConfirmar(c)}>Confirmar</Button>
+                    <Button size="sm" variant="ghost" icon={<Ban size={14} />} onClick={() => setCancelTarget(c)}>Cancelar</Button>
+                  </>
+                ) : (
+                  <Button size="sm" icon={<QrCode size={14} />} onClick={() => void abrirPix(c)}>Pagar com Pix</Button>
+                )
+              )}
+              {c.status === 'pago' && (
+                <Button size="sm" variant="secondary" icon={<Download size={14} />} onClick={() => void baixarComprovante(c)}>Comprovante</Button>
+              )}
+              <Button size="sm" variant="ghost" icon={<History size={14} />} onClick={() => setDetalheTarget(c)}>Detalhes</Button>
+            </div>
           </div>
         </div>
       </Card>
@@ -455,7 +497,7 @@ export function PagamentosPage() {
             <input type="month" className={inputClass} value={competencia} onChange={(e) => setCompetencia(e.target.value)} />
           </Field>
           <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5 text-xs leading-relaxed text-slate-600">
-            <p><strong>Taxa condominial:</strong> {fmtBRL(taxaCondominial)} por unidade{config?.diaVencimento ? ` · vencimento no dia ${config.diaVencimento}` : ''}.</p>
+            <p><strong>Taxa condominial:</strong> {fmtBRL(taxaCondominial)} por unidade{config?.diaVencimento ? ` · vencimento no dia ${config.diaVencimento} (se cair em sábado ou domingo, vence na segunda-feira seguinte)` : ''}.</p>
             <p className="mt-1">Reservas com opção <strong>“junto com a taxa mensal”</strong> e ainda sem cobrança entram automaticamente na cobrança da unidade, sem duplicar.</p>
             <p className="mt-1">O pagamento é por Pix estático; a baixa é confirmada manualmente por você na lista de cobranças.</p>
           </div>
@@ -603,6 +645,124 @@ export function PagamentosPage() {
             </p>
           </div>
         )}
+      </Modal>
+
+      <Modal
+        open={!!detalheTarget}
+        onClose={() => setDetalheTarget(null)}
+        title="Detalhes da cobrança"
+        subtitle={detalheTarget ? `${detalheTarget.unidade} · ${detalheTarget.descricao}` : undefined}
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setDetalheTarget(null)}>Fechar</Button>
+            {detalheTarget?.status === 'pago' && (
+              <Button variant="secondary" icon={<Download size={15} />} onClick={() => void baixarComprovante(detalheTarget)}>
+                Baixar comprovante PDF
+              </Button>
+            )}
+            {detalheTarget?.status === 'pendente' && morador && (
+              <Button
+                icon={<QrCode size={15} />}
+                onClick={() => { const alvo = detalheTarget; setDetalheTarget(null); if (alvo) void abrirPix(alvo); }}
+              >
+                Pagar com Pix
+              </Button>
+            )}
+            {detalheTarget?.status === 'pendente' && gestor && (
+              <>
+                <Button
+                  variant="secondary"
+                  icon={<QrCode size={15} />}
+                  onClick={() => { const alvo = detalheTarget; setDetalheTarget(null); if (alvo) void abrirPix(alvo); }}
+                >
+                  Pix
+                </Button>
+                <Button
+                  variant="success"
+                  icon={<CheckCircle2 size={15} />}
+                  onClick={() => { const alvo = detalheTarget; setDetalheTarget(null); if (alvo) abrirConfirmar(alvo); }}
+                >
+                  Confirmar
+                </Button>
+              </>
+            )}
+          </>
+        }
+      >
+        {detalheTarget && (() => {
+          const situacao = situacaoCobranca(detalheTarget);
+          const meta = SITUACAO_META[situacao];
+          const eventos = eventosDaCobranca(detalheTarget);
+          return (
+            <div className="space-y-4">
+              <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <Badge tone={meta.tone}>{meta.label}</Badge>
+                    <Badge tone="slate">{detalheTarget.tipo === 'taxa' ? 'Mensal' : 'Reserva'}</Badge>
+                  </div>
+                  <p className="text-lg font-extrabold tracking-tight text-slate-900">{fmtBRL(detalheTarget.valor)}</p>
+                </div>
+                <dl className="mt-3 grid grid-cols-2 gap-2 text-xs">
+                  <div>
+                    <dt className="text-slate-400">Unidade</dt>
+                    <dd className="font-semibold text-slate-700">{detalheTarget.unidade}</dd>
+                  </div>
+                  <div>
+                    <dt className="text-slate-400">Competência</dt>
+                    <dd className="font-semibold text-slate-700">{fmtCompetencia(detalheTarget.competencia)}</dd>
+                  </div>
+                  <div>
+                    <dt className="text-slate-400">Vencimento</dt>
+                    <dd className="font-semibold text-slate-700">{fmtDate(detalheTarget.vencimento)}</dd>
+                  </div>
+                  <div>
+                    <dt className="text-slate-400">Forma de pagamento</dt>
+                    <dd className="font-semibold text-slate-700">
+                      {detalheTarget.status === 'cancelado'
+                        ? '—'
+                        : detalheTarget.formaPagamento
+                          ? FORMA_LABEL[detalheTarget.formaPagamento]
+                          : 'Pix (a confirmar)'}
+                    </dd>
+                  </div>
+                </dl>
+                {detalheTarget.itens.length > 0 && (
+                  <ul className="mt-3 space-y-1 border-t border-slate-200 pt-2.5 text-[11px] text-slate-600">
+                    {detalheTarget.itens.map((item, i) => (
+                      <li key={`${detalheTarget.id}-det-${i}`} className="flex items-start justify-between gap-3">
+                        <span>• {item.descricao}</span>
+                        <span className="shrink-0 font-semibold">{fmtBRL(item.valor)}</span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                {detalheTarget.observacao && (
+                  <p className="mt-3 rounded-lg bg-white px-3 py-2 text-[11px] text-slate-600">
+                    <span className="font-semibold text-slate-500">Observação:</span> {detalheTarget.observacao}
+                  </p>
+                )}
+              </div>
+
+              <div>
+                <SectionTitle title="Histórico da cobrança" />
+                <ol className="relative ml-1.5 space-y-3 border-l border-slate-200 pl-4">
+                  {eventos.map((evento, i) => (
+                    <li key={`${detalheTarget.id}-ev-${i}`} className="relative">
+                      <span className={`absolute -left-[21px] top-1 h-2.5 w-2.5 rounded-full ring-4 ring-white ${EVENTO_ESTILO[evento.tipo].bolinha}`} />
+                      <p className={`text-xs font-bold ${EVENTO_ESTILO[evento.tipo].titulo}`}>{evento.descricao}</p>
+                      <p className="mt-0.5 text-[11px] text-slate-500">
+                        {evento.em ? fmtDataHora(evento.em) : 'Data não registrada'}{evento.por ? ` · por ${evento.por}` : ''}
+                      </p>
+                    </li>
+                  ))}
+                </ol>
+              </div>
+
+              <p className="break-all text-[11px] text-slate-400">Identificador: {detalheTarget.id}</p>
+            </div>
+          );
+        })()}
       </Modal>
     </div>
   );

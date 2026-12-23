@@ -103,6 +103,9 @@ interface Cobranca {
   confirmadoPor?: string;
   formaPagamento?: string;
   observacao?: string;
+  canceladoEm?: string;
+  canceladoPor?: string;
+  eventos?: { em: string; tipo: string; descricao: string; por?: string }[];
 }
 
 before(async () => {
@@ -252,6 +255,12 @@ test('geração mensal inclui reservas mensais, ignora à vista e é idempotente
   assert.equal(chargeA203.itens.length, 2);
   assert.ok(chargeA203.itens.some((i) => i.reservaId === 'res-mensal-teste' && i.valor === 150));
   assert.ok(chargeA203.itens.some((i) => i.tipo === 'taxa' && i.valor === 500));
+  // Trilha da cobrança: evento inicial com autor e data/hora.
+  assert.equal(chargeA203.eventos?.length, 1);
+  assert.equal(chargeA203.eventos?.[0].tipo, 'criada');
+  assert.equal(chargeA203.eventos?.[0].por, 'Mariana Costa');
+  assert.ok(chargeA203.eventos?.[0].em && !Number.isNaN(Date.parse(chargeA203.eventos[0].em)));
+  assert.equal(chargeAvista.eventos?.[0].por, 'Mariana Costa');
 
   // A reserva à vista já vinculada não entra na mensal (sem cobrança duplicada).
   const chargeB102 = resultado.criadas.find((c) => c.unidade === 'B-102');
@@ -344,6 +353,12 @@ test('síndico confirma pagamento manualmente e a baixa reflete em reservas, tot
   assert.equal(paga.formaPagamento, 'pix');
   assert.equal(paga.observacao, 'Pix recebido às 10h');
   assert.ok(paga.pagoEm && !Number.isNaN(Date.parse(paga.pagoEm)));
+  assert.equal(paga.eventos?.length, 2);
+  assert.equal(paga.eventos?.[0].tipo, 'criada');
+  assert.equal(paga.eventos?.[1].tipo, 'paga');
+  assert.equal(paga.eventos?.[1].por, 'Mariana Costa');
+  assert.equal(paga.eventos?.[1].em, paga.pagoEm);
+  assert.ok((paga.eventos?.[1].descricao ?? '').includes('Pix'));
 
   // Confirmar de novo não é permitido.
   assert.equal((await pedir(`/payments/charges/${chargeA203.id}/confirm`, { method: 'POST', token: sindico, corpo: {} })).status, 409);
@@ -410,7 +425,15 @@ test('cancelamento desvincula a reserva e permite nova cobrança sem duplicar', 
 
   const cancelamento = await pedir(`/payments/charges/${charge1.id}/cancel`, { method: 'POST', token: sindico });
   assert.equal(cancelamento.status, 200);
-  assert.equal((cancelamento.corpo as Cobranca).status, 'cancelado');
+  const cancelada = cancelamento.corpo as Cobranca;
+  assert.equal(cancelada.status, 'cancelado');
+  assert.equal(cancelada.canceladoPor, 'Mariana Costa');
+  assert.ok(cancelada.canceladoEm && !Number.isNaN(Date.parse(cancelada.canceladoEm)));
+  assert.equal(cancelada.eventos?.length, 2);
+  assert.equal(cancelada.eventos?.[0].tipo, 'criada');
+  assert.equal(cancelada.eventos?.[1].tipo, 'cancelada');
+  assert.equal(cancelada.eventos?.[1].por, 'Mariana Costa');
+  assert.equal(cancelada.eventos?.[1].em, cancelada.canceladoEm);
 
   // Cobrança cancelada não pode ser confirmada nem cancelada de novo.
   assert.equal((await pedir(`/payments/charges/${charge1.id}/confirm`, { method: 'POST', token: sindico, corpo: {} })).status, 400);
@@ -471,6 +494,17 @@ test('competência passada fica vencida, taxa por unidade vale e reserva mensal 
   const vencidaA203 = vencidas.find((c) => c.unidade === 'A-203');
   assert.ok(vencidaA203);
   assert.equal((await pedir(`/payments/charges/${vencidaA203.id}/confirm`, { method: 'POST', token: admin, corpo: { formaPagamento: 'transferencia' } })).status, 200);
+});
+
+test('cobrança mensal com vencimento em fim de semana é prorrogada para segunda-feira', async () => {
+  const sindico = await login('sindico@condominio.com.br');
+  // 10/09/2023 caiu em um domingo; o vencimento deve ir para 11/09/2023 (segunda-feira).
+  const geracao = await pedir('/payments/charges/generate', { method: 'POST', token: sindico, corpo: { competencia: '2023-09' } });
+  assert.equal(geracao.status, 201, JSON.stringify(geracao.corpo));
+  const criadas = (geracao.corpo as { criadas: Cobranca[] }).criadas;
+  assert.equal(criadas.length, 10);
+  assert.ok(criadas.every((c) => c.vencimento === '2023-09-11'));
+  assert.ok(criadas.every((c) => c.eventos?.[0].tipo === 'criada' && c.eventos?.[0].por === 'Mariana Costa'));
 });
 
 test('isolamento entre condomínios nas cobranças e na configuração de pagamentos', async () => {
