@@ -11,7 +11,10 @@ import {
   Badge, BarChart, Button, Card, Empty, Field, Modal, PageHeader, Row, SectionTitle,
   StatCard, Tabs, inputClass, type Tone,
 } from '../ui';
-import { fmtBRL, fmtCompetencia, fmtDate, situacaoCobranca, statusTone, todayISO, uid } from '../utils';
+import {
+  encargosCobranca, fmtBRL, fmtCompetencia, fmtDate, situacaoCobranca, statusTone, todayISO, totalPagoCobranca, uid,
+  valorAtualCobranca,
+} from '../utils';
 
 const CORES = ['#6366f1', '#0ea5e9', '#10b981', '#f59e0b', '#ef4444', '#8b5cf6', '#14b8a6', '#f97316'];
 
@@ -63,13 +66,14 @@ export function FinanceiroPage() {
     for (const c of chargesValidas) {
       const situacao = situacaoCobranca(c);
       if (situacao === 'pago') {
-        recebido += c.valor;
+        recebido += totalPagoCobranca(c);
         pagas += 1;
       } else {
-        emAberto += c.valor;
+        const valorAtual = encargosCobranca(c, config).total;
+        emAberto += valorAtual;
         abertas += 1;
         if (situacao === 'vencido') {
-          vencido += c.valor;
+          vencido += valorAtual;
           vencidas += 1;
         }
       }
@@ -78,7 +82,7 @@ export function FinanceiroPage() {
       emitido: recebido + emAberto, recebido, emAberto, vencido, pagas, abertas, vencidas,
       total: chargesValidas.length,
     };
-  }, [chargesValidas]);
+  }, [chargesValidas, config]);
 
   const unidadesInadimplentes = useMemo(
     () => new Set(chargesValidas.filter((c) => situacaoCobranca(c) === 'vencido').map((c) => c.unidade)).size,
@@ -243,7 +247,7 @@ export function FinanceiroPage() {
                         <Badge tone={meta.tone}>{meta.label}</Badge>
                       </div>
                       <div className="mt-3 flex items-center justify-between gap-2 border-t border-slate-100 pt-3">
-                        <span className="text-base font-extrabold text-slate-900">{fmtBRL(c.valor)}</span>
+                        <span className="text-base font-extrabold text-slate-900">{fmtBRL(valorAtualCobranca(c, config))}</span>
                         <Button size="sm" variant={situacao === 'pago' ? 'secondary' : 'primary'} icon={<QrCode size={14} />} onClick={() => navigate('pagamentos')}>
                           {situacao === 'pago' ? 'Ver detalhes' : 'Pagar com Pix'}
                         </Button>

@@ -105,6 +105,26 @@ export interface Setting {
   cidade?: string;
   taxaCondominial?: number;
   diaVencimento?: number;
+  multaAtrasoPercentual?: number;
+  jurosAtrasoPercentualMes?: number;
+  carenciaAtrasoDias?: number;
+}
+
+export interface RegrasEncargos {
+  multaAtrasoPercentual?: number;
+  jurosAtrasoPercentualMes?: number;
+  carenciaAtrasoDias?: number;
+}
+
+export interface EncargosCobranca {
+  emAtraso: boolean;
+  diasAtraso: number;
+  diasCobrados: number;
+  carenciaDias: number;
+  multa: number;
+  juros: number;
+  /** Valor original + multa + juros. */
+  total: number;
 }
 
 export interface ChargeItem {
@@ -140,6 +160,10 @@ export interface Charge {
   canceladoEm?: string;
   canceladoPor?: string;
   eventos?: ChargeEvento[];
+  /** Valor total recebido na baixa (original + encargos aplicados). */
+  valorPago?: number;
+  multaAplicada?: number;
+  jurosAplicados?: number;
 }
 
 export interface Invite {
@@ -320,6 +344,8 @@ export interface ChargePix {
   chargeId: string;
   payload: string;
   valor: number;
+  valorOriginal?: number;
+  encargos?: EncargosCobranca;
   recebedor: string;
   cidade: string;
   pixTipo: PixKeyType;

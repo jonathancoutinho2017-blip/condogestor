@@ -1,8 +1,10 @@
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import * as XLSX from 'xlsx';
-import type { AuditEntry, Charge, Expense, Reservation } from './types';
-import { fmtBRL, fmtCompetencia, fmtDate, situacaoCobranca } from './utils';
+import type { AuditEntry, Charge, Expense, RegrasEncargos, Reservation } from './types';
+import {
+  encargosCobranca, fmtBRL, fmtCompetencia, fmtDate, situacaoCobranca, totalPagoCobranca, valorAtualCobranca,
+} from './utils';
 
 const AZUL: [number, number, number] = [15, 27, 61];
 
@@ -87,6 +89,7 @@ const FORMA_PAGAMENTO: Record<string, string> = {
 export function exportarPagamentosPDF(
   cobrancas: Charge[],
   resumo: { emitido: number; recebido: number; emAberto: number; vencido: number },
+  regras?: RegrasEncargos,
 ) {
   const doc = new jsPDF({ unit: 'mm', format: 'a4' });
   cabecalho(doc, 'Relação de Pagamentos', `CondoGestor · ${cobrancas.length} cobrança(s) · Gerado em ${new Date().toLocaleDateString('pt-BR')}`);
@@ -103,7 +106,7 @@ export function exportarPagamentosPDF(
 
   autoTable(doc, {
     startY: 74,
-    head: [['Unidade', 'Competência', 'Descrição', 'Vencimento', 'Situação', 'Forma', 'Valor']],
+    head: [['Unidade', 'Competência', 'Descrição', 'Vencimento', 'Situação', 'Forma', 'Valor atual']],
     body: cobrancas.map((c) => [
       c.unidade,
       fmtCompetencia(c.competencia),
@@ -111,7 +114,7 @@ export function exportarPagamentosPDF(
       fmtDate(c.vencimento),
       SITUACAO_COBRANCA[situacaoCobranca(c)] ?? c.status,
       c.formaPagamento ? FORMA_PAGAMENTO[c.formaPagamento] ?? c.formaPagamento : '—',
-      fmtBRL(c.valor),
+      fmtBRL(valorAtualCobranca(c, regras)),
     ]),
     theme: 'grid',
     headStyles: { fillColor: AZUL, textColor: 255, fontSize: 8 },
@@ -119,26 +122,41 @@ export function exportarPagamentosPDF(
     columnStyles: { 6: { halign: 'right' } },
     margin: { left: 10, right: 10 },
   });
+  const finalY = (doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY ?? 74;
+  doc.setFontSize(7.5);
+  doc.setTextColor(110, 110, 110);
+  doc.text(
+    'Valor atual: cobranças pagas mostram o total recebido (com encargos aplicados); pendentes vencidas incluem multa e juros vigentes calculados na data de emissão.',
+    10, Math.min(finalY + 6, 288), { maxWidth: 190 },
+  );
   rodape(doc);
   doc.save('condogestor-pagamentos.pdf');
 }
 
-export function exportarPagamentosExcel(cobrancas: Charge[]) {
-  const linhas = cobrancas.map((c) => ({
-    Unidade: c.unidade,
-    Competencia: c.competencia,
-    Tipo: c.tipo === 'taxa' ? 'Mensal' : 'Reserva',
-    Descricao: c.descricao,
-    Vencimento: fmtDate(c.vencimento),
-    Situacao: SITUACAO_COBRANCA[situacaoCobranca(c)] ?? c.status,
-    FormaPagamento: c.formaPagamento ? FORMA_PAGAMENTO[c.formaPagamento] ?? c.formaPagamento : '',
-    Valor: c.valor,
-    PagoEm: c.pagoEm ? new Date(c.pagoEm).toLocaleString('pt-BR') : '',
-    ConfirmadoPor: c.confirmadoPor ?? '',
-    Observacao: c.observacao ?? '',
-  }));
+export function exportarPagamentosExcel(cobrancas: Charge[], regras?: RegrasEncargos) {
+  const linhas = cobrancas.map((c) => {
+    const encargos = encargosCobranca(c, regras);
+    const pago = c.status === 'pago';
+    return {
+      Unidade: c.unidade,
+      Competencia: c.competencia,
+      Tipo: c.tipo === 'taxa' ? 'Mensal' : 'Reserva',
+      Descricao: c.descricao,
+      Vencimento: fmtDate(c.vencimento),
+      Situacao: SITUACAO_COBRANCA[situacaoCobranca(c)] ?? c.status,
+      FormaPagamento: c.formaPagamento ? FORMA_PAGAMENTO[c.formaPagamento] ?? c.formaPagamento : '',
+      ValorOriginal: c.valor,
+      Multa: pago ? (c.multaAplicada ?? 0) : encargos.multa,
+      Juros: pago ? (c.jurosAplicados ?? 0) : encargos.juros,
+      DiasAtraso: pago ? '' : encargos.diasAtraso,
+      ValorAtual: valorAtualCobranca(c, regras),
+      PagoEm: c.pagoEm ? new Date(c.pagoEm).toLocaleString('pt-BR') : '',
+      ConfirmadoPor: c.confirmadoPor ?? '',
+      Observacao: c.observacao ?? '',
+    };
+  });
   const planilha = XLSX.utils.json_to_sheet(linhas);
-  planilha['!cols'] = [{ wch: 10 }, { wch: 12 }, { wch: 10 }, { wch: 36 }, { wch: 14 }, { wch: 12 }, { wch: 14 }, { wch: 12 }, { wch: 18 }, { wch: 22 }, { wch: 30 }];
+  planilha['!cols'] = [{ wch: 10 }, { wch: 12 }, { wch: 10 }, { wch: 36 }, { wch: 14 }, { wch: 12 }, { wch: 14 }, { wch: 13 }, { wch: 10 }, { wch: 10 }, { wch: 10 }, { wch: 12 }, { wch: 18 }, { wch: 22 }, { wch: 30 }];
   const livro = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(livro, planilha, 'Pagamentos');
   XLSX.writeFile(livro, 'condogestor-pagamentos.xlsx');
@@ -147,6 +165,10 @@ export function exportarPagamentosExcel(cobrancas: Charge[]) {
 export function exportarComprovantePagamento(cobranca: Charge) {
   const doc = new jsPDF({ unit: 'mm', format: 'a4' });
   cabecalho(doc, 'Comprovante de Pagamento', `CondoGestor · Emitido em ${new Date().toLocaleString('pt-BR')}`);
+  const totalPago = totalPagoCobranca(cobranca);
+  const multa = cobranca.multaAplicada ?? 0;
+  const juros = cobranca.jurosAplicados ?? 0;
+  const temEncargos = multa + juros > 0;
 
   doc.setFillColor(240, 253, 244);
   doc.setDrawColor(187, 247, 208);
@@ -154,29 +176,38 @@ export function exportarComprovantePagamento(cobranca: Charge) {
   doc.setTextColor(22, 101, 52);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(20);
-  doc.text(fmtBRL(cobranca.valor), 20, 50);
+  doc.text(fmtBRL(totalPago), 20, 50);
   doc.setFontSize(10);
-  doc.text(`Pago · Unidade ${cobranca.unidade}`, 20, 57);
+  doc.text(`Pago · Unidade ${cobranca.unidade}${temEncargos ? ` · original ${fmtBRL(cobranca.valor)}` : ''}`, 20, 57);
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(8.5);
   doc.text(cobranca.descricao, 190, 46, { align: 'right', maxWidth: 85 });
   doc.text(`${fmtCompetencia(cobranca.competencia)} · vencimento ${fmtDate(cobranca.vencimento)}`, 190, 57, { align: 'right' });
   doc.setTextColor(40, 40, 40);
 
+  const linhas: string[][] = [
+    ['Unidade', cobranca.unidade],
+    ['Competência', fmtCompetencia(cobranca.competencia)],
+    ['Tipo', cobranca.tipo === 'taxa' ? 'Cobrança mensal' : 'Reserva de área'],
+    ['Descrição', cobranca.descricao],
+    ['Valor original', fmtBRL(cobranca.valor)],
+  ];
+  if (temEncargos) {
+    linhas.push(['Multa por atraso', fmtBRL(multa)], ['Juros por atraso', fmtBRL(juros)]);
+  }
+  linhas.push(
+    ['Total pago', fmtBRL(totalPago)],
+    ['Forma de pagamento', FORMA_PAGAMENTO[cobranca.formaPagamento ?? 'pix'] ?? '—'],
+    ['Pago em', cobranca.pagoEm ? new Date(cobranca.pagoEm).toLocaleString('pt-BR') : '—'],
+    ['Confirmado por', cobranca.confirmadoPor ?? '—'],
+    ['Observação', cobranca.observacao || '—'],
+    ['Identificador', cobranca.id],
+  );
+
   autoTable(doc, {
     startY: 70,
     head: [['Campo', 'Informação']],
-    body: [
-      ['Unidade', cobranca.unidade],
-      ['Competência', fmtCompetencia(cobranca.competencia)],
-      ['Tipo', cobranca.tipo === 'taxa' ? 'Cobrança mensal' : 'Reserva de área'],
-      ['Descrição', cobranca.descricao],
-      ['Forma de pagamento', FORMA_PAGAMENTO[cobranca.formaPagamento ?? 'pix'] ?? '—'],
-      ['Pago em', cobranca.pagoEm ? new Date(cobranca.pagoEm).toLocaleString('pt-BR') : '—'],
-      ['Confirmado por', cobranca.confirmadoPor ?? '—'],
-      ['Observação', cobranca.observacao || '—'],
-      ['Identificador', cobranca.id],
-    ],
+    body: linhas,
     theme: 'grid',
     headStyles: { fillColor: AZUL, textColor: 255, fontSize: 9 },
     bodyStyles: { fontSize: 9 },
@@ -191,7 +222,7 @@ export function exportarComprovantePagamento(cobranca: Charge) {
       startY: finalY + 8,
       head: [['Itens da cobrança', 'Valor']],
       body: itens.map((item) => [item.descricao, fmtBRL(item.valor)]),
-      foot: [['Total pago', fmtBRL(cobranca.valor)]],
+      foot: [['Total pago', fmtBRL(totalPago)]],
       theme: 'grid',
       headStyles: { fillColor: AZUL, textColor: 255, fontSize: 9 },
       bodyStyles: { fontSize: 9 },

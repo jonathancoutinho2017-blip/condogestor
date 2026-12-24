@@ -11,7 +11,7 @@ import { accounts, condo, condominios, seed } from '../src/data';
 import { gerarPixPayload } from '../src/pix';
 import { assinaturasDaUnidade } from '../src/notificacoes';
 import type { Charge, ChargeEvento, ChargeItem, Invite, Movement, PixKeyType, Reservation, Role, Setting, Unit } from '../src/types';
-import { fmtBRL, nowTime, todayISO, vencimentoDaCompetencia } from '../src/utils';
+import { encargosCobranca, fmtBRL, nowTime, todayISO, vencimentoDaCompetencia } from '../src/utils';
 
 const PORT = Number(process.env.PORT || 3001);
 const SECRET = process.env.JWT_SECRET || 'condogestor-desenvolvimento-troque-em-producao';
@@ -306,8 +306,17 @@ function lerConfig(condoId: string): Setting {
     id: 'config', cobrancaReservas: false, valores: {}, pagamentosAtivos: false,
     recebedorNome: '', recebedorDocumento: '', pixTipo: 'aleatoria', pixChave: '',
     cidade: 'Montes Claros', taxaCondominial: 0, diaVencimento: 10,
+    multaAtrasoPercentual: 0, jurosAtrasoPercentualMes: 0, carenciaAtrasoDias: 0,
   };
   return row ? { ...padrao, ...(JSON.parse(row.data) as Setting) } : padrao;
+}
+
+function regrasEncargosDe(config: Setting) {
+  return {
+    multaAtrasoPercentual: config.multaAtrasoPercentual ?? 0,
+    jurosAtrasoPercentualMes: config.jurosAtrasoPercentualMes ?? 0,
+    carenciaAtrasoDias: config.carenciaAtrasoDias ?? 0,
+  };
 }
 
 function salvarConfig(condoId: string, config: Setting) {
@@ -944,6 +953,15 @@ app.put('/api/payments/settings', auth, soAdmin, (req: AuthedRequest, res) => {
   const cidade = typeof body.cidade === 'string' ? body.cidade.trim().slice(0, 60) : (atual.cidade ?? '');
   const taxaCondominial = body.taxaCondominial === undefined ? Number(atual.taxaCondominial ?? 0) : Number(body.taxaCondominial);
   const diaVencimento = body.diaVencimento === undefined ? Number(atual.diaVencimento ?? 10) : Number(body.diaVencimento);
+  const multaAtrasoPercentual = body.multaAtrasoPercentual === undefined
+    ? Number(atual.multaAtrasoPercentual ?? 0)
+    : Number(body.multaAtrasoPercentual);
+  const jurosAtrasoPercentualMes = body.jurosAtrasoPercentualMes === undefined
+    ? Number(atual.jurosAtrasoPercentualMes ?? 0)
+    : Number(body.jurosAtrasoPercentualMes);
+  const carenciaAtrasoDias = body.carenciaAtrasoDias === undefined
+    ? Number(atual.carenciaAtrasoDias ?? 0)
+    : Number(body.carenciaAtrasoDias);
   const valores: Record<string, number> = { ...(atual.valores ?? {}) };
   if (body.valores && typeof body.valores === 'object' && !Array.isArray(body.valores)) {
     for (const [area, valor] of Object.entries(body.valores as Record<string, unknown>)) {
@@ -960,6 +978,15 @@ app.put('/api/payments/settings', auth, soAdmin, (req: AuthedRequest, res) => {
   }
   if (!Number.isInteger(diaVencimento) || diaVencimento < 1 || diaVencimento > 31) {
     return res.status(400).json({ error: 'Dia de vencimento deve ser um número entre 1 e 31.' });
+  }
+  if (!Number.isFinite(multaAtrasoPercentual) || multaAtrasoPercentual < 0 || multaAtrasoPercentual > 20) {
+    return res.status(400).json({ error: 'A multa por atraso deve ficar entre 0% e 20%.' });
+  }
+  if (!Number.isFinite(jurosAtrasoPercentualMes) || jurosAtrasoPercentualMes < 0 || jurosAtrasoPercentualMes > 20) {
+    return res.status(400).json({ error: 'Os juros por atraso devem ficar entre 0% e 20% ao mês.' });
+  }
+  if (!Number.isInteger(carenciaAtrasoDias) || carenciaAtrasoDias < 0 || carenciaAtrasoDias > 30) {
+    return res.status(400).json({ error: 'A carência por atraso deve ser um número inteiro de 0 a 30 dias.' });
   }
   let pixChave = '';
   if (pixBruta.trim()) {
@@ -985,11 +1012,18 @@ app.put('/api/payments/settings', auth, soAdmin, (req: AuthedRequest, res) => {
     cidade,
     taxaCondominial: Math.round(taxaCondominial * 100) / 100,
     diaVencimento,
+    multaAtrasoPercentual: Math.round(multaAtrasoPercentual * 100) / 100,
+    jurosAtrasoPercentualMes: Math.round(jurosAtrasoPercentualMes * 100) / 100,
+    carenciaAtrasoDias,
   };
   salvarConfig(condoId, nova);
+  const temEncargos = multaAtrasoPercentual > 0 || jurosAtrasoPercentualMes > 0;
   addAudit(
     req.user!, condoId, 'Atualizou configuração de pagamentos',
-    `${pagamentosAtivos ? 'Recebimento ativo' : 'Recebimento inativo'} · ${recebedorNome || 'sem recebedor'} · Pix ${pixTipo} · taxa ${fmtBRL(nova.taxaCondominial ?? 0)} · vencimento dia ${diaVencimento}`,
+    `${pagamentosAtivos ? 'Recebimento ativo' : 'Recebimento inativo'} · ${recebedorNome || 'sem recebedor'} · Pix ${pixTipo} · taxa ${fmtBRL(nova.taxaCondominial ?? 0)} · vencimento dia ${diaVencimento}`
+    + (temEncargos
+      ? ` · encargos: multa ${nova.multaAtrasoPercentual}% · juros ${nova.jurosAtrasoPercentualMes}% a.m. · carência ${carenciaAtrasoDias} dia(s)`
+      : ' · sem encargos por atraso'),
   );
   res.json(nova);
 });
@@ -1105,7 +1139,14 @@ app.get('/api/payments/charges', auth, (req: AuthedRequest, res) => {
   let charges = lerColecao<Charge>(condoId, 'charges');
   if (user.role === 'morador') charges = charges.filter((c) => c.unidade === unidadeDoUsuario(user));
   charges.sort((a, b) => (b.competencia || '').localeCompare(a.competencia || '') || (b.criadoEm || '').localeCompare(a.criadoEm || ''));
-  res.json(charges.map((c) => ({ ...c, situacao: situacaoCobranca(c) })));
+  const config = lerConfig(condoId);
+  res.json(charges.map((c) => {
+    const encargos = encargosCobranca(c, regrasEncargosDe(config));
+    const valorAtual = c.status === 'pago'
+      ? Math.round(Number(c.valorPago ?? c.valor) * 100) / 100
+      : c.status === 'cancelado' ? c.valor : encargos.total;
+    return { ...c, situacao: situacaoCobranca(c), encargos, valorAtual };
+  }));
 });
 
 app.post('/api/payments/charges/:id/confirm', auth, (req: AuthedRequest, res) => {
@@ -1117,9 +1158,18 @@ app.post('/api/payments/charges/:id/confirm', auth, (req: AuthedRequest, res) =>
   if (charge.status === 'pago') return res.status(409).json({ error: 'Esta cobrança já foi confirmada.' });
   if (charge.status === 'cancelado') return res.status(400).json({ error: 'Cobrança cancelada não pode ser confirmada.' });
 
-  const body = (req.body ?? {}) as { observacao?: unknown; formaPagamento?: unknown };
+  const body = (req.body ?? {}) as { observacao?: unknown; formaPagamento?: unknown; aplicarEncargos?: unknown };
   const forma = FORMAS_PAGAMENTO.includes(body.formaPagamento as FormaPagamento) ? (body.formaPagamento as FormaPagamento) : 'pix';
   const observacao = typeof body.observacao === 'string' ? body.observacao.trim().slice(0, 300) : '';
+  const config = lerConfig(condoId);
+  const encargos = encargosCobranca(charge, regrasEncargosDe(config));
+  const aplicarEncargos = body.aplicarEncargos !== false;
+  const multaAplicada = aplicarEncargos ? encargos.multa : 0;
+  const jurosAplicados = aplicarEncargos ? encargos.juros : 0;
+  const valorPago = Math.round((Number(charge.valor) + multaAplicada + jurosAplicados) * 100) / 100;
+  const detalheEncargos = multaAplicada + jurosAplicados > 0
+    ? ` · total ${fmtBRL(valorPago)} (multa ${fmtBRL(multaAplicada)} + juros ${fmtBRL(jurosAplicados)} · ${encargos.diasCobrados} dia(s) de atraso)`
+    : '';
   const pagoEm = new Date().toISOString();
   const atualizada: Charge = {
     ...charge,
@@ -1127,10 +1177,13 @@ app.post('/api/payments/charges/:id/confirm', auth, (req: AuthedRequest, res) =>
     pagoEm,
     confirmadoPor: user.name,
     formaPagamento: forma,
+    valorPago,
+    ...(multaAplicada > 0 ? { multaAplicada } : {}),
+    ...(jurosAplicados > 0 ? { jurosAplicados } : {}),
     ...(observacao ? { observacao } : {}),
     eventos: [
       ...eventosDaCobranca(charge),
-      { em: pagoEm, tipo: 'paga', descricao: `Pagamento confirmado · ${FORMA_LABEL[forma]}`, por: user.name },
+      { em: pagoEm, tipo: 'paga', descricao: `Pagamento confirmado · ${FORMA_LABEL[forma]}${detalheEncargos}`, por: user.name },
     ],
   };
   atualizarRegistro(condoId, 'charges', atualizada);
@@ -1147,11 +1200,15 @@ app.post('/api/payments/charges/:id/confirm', auth, (req: AuthedRequest, res) =>
   }
   addAudit(
     user, condoId, 'Confirmou pagamento',
-    `${charge.unidade} · ${charge.descricao} · ${fmtBRL(charge.valor)}${observacao ? ` · ${observacao}` : ''}`,
+    `${charge.unidade} · ${charge.descricao} · ${fmtBRL(valorPago)}`
+    + (multaAplicada + jurosAplicados > 0
+      ? ` (original ${fmtBRL(charge.valor)} + multa ${fmtBRL(multaAplicada)} + juros ${fmtBRL(jurosAplicados)} · ${encargos.diasCobrados} dia(s) de atraso)`
+      : '')
+    + (observacao ? ` · ${observacao}` : ''),
   );
   notificarUnidade(
     condoId, charge.unidade, 'Pagamento confirmado',
-    `${charge.descricao} · ${fmtBRL(charge.valor)} · ${FORMA_LABEL[forma]}. Obrigado!`,
+    `${charge.descricao} · ${fmtBRL(valorPago)} · ${FORMA_LABEL[forma]}. Obrigado!`,
   );
   res.json(atualizada);
 });
@@ -1206,15 +1263,16 @@ app.get('/api/payments/charges/:id/pix', auth, (req: AuthedRequest, res) => {
   const config = lerConfig(condoId);
   if (!config.pagamentosAtivos || !config.pixChave) return res.status(400).json({ error: 'O recebimento por Pix não está configurado.' });
   try {
+    const encargos = encargosCobranca(charge, regrasEncargosDe(config));
     const payload = gerarPixPayload({
       chave: config.pixChave,
       nome: config.recebedorNome ?? 'CONDOMINIO',
       cidade: config.cidade ?? 'CIDADE',
-      valor: charge.valor,
+      valor: encargos.total,
       txid: charge.id,
     });
     res.json({
-      chargeId: charge.id, payload, valor: charge.valor,
+      chargeId: charge.id, payload, valor: encargos.total, valorOriginal: charge.valor, encargos,
       recebedor: config.recebedorNome, cidade: config.cidade, pixTipo: config.pixTipo, chave: config.pixChave,
     });
   } catch (e) {

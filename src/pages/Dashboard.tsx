@@ -9,7 +9,7 @@ import { useNav } from '../nav';
 import { useApp } from '../store';
 import type { Role } from '../types';
 import { Avatar, Badge, BarChart, Button, Card, Progress, Row, SectionTitle, StatCard, type Tone } from '../ui';
-import { fmtBRL, fmtDate, fmtShort, situacaoCobranca, todayISO } from '../utils';
+import { fmtBRL, fmtDate, fmtShort, situacaoCobranca, todayISO, totalPagoCobranca } from '../utils';
 import { EmergencyButton } from './Portaria';
 
 function Welcome({ name, unit, block, role }: { name: string; unit?: string; block?: string; role: Role }) {
@@ -60,7 +60,7 @@ export function DashboardPage() {
   const expenses = state.expenses.reduce((s, e) => s + e.valor, 0);
   // Receita realizada = cobranças confirmadas pelo síndico/admin; vencidas alimentam a inadimplência.
   const chargesValidas = state.charges.filter((c) => c.status !== 'cancelado');
-  const revenue = chargesValidas.filter((c) => situacaoCobranca(c) === 'pago').reduce((s, c) => s + c.valor, 0);
+  const revenue = chargesValidas.filter((c) => situacaoCobranca(c) === 'pago').reduce((s, c) => s + totalPagoCobranca(c), 0);
   const unidadesVencidas = new Set(chargesValidas.filter((c) => situacaoCobranca(c) === 'vencido').map((c) => c.unidade)).size;
   const totalUnidades = state.units.length || condo.unidades;
   const inadimplenciaPct = totalUnidades > 0 ? `${((unidadesVencidas / totalUnidades) * 100).toFixed(1).replace('.', ',')}%` : '0,0%';

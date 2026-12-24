@@ -5,13 +5,14 @@ import {
 } from 'lucide-react';
 import { useNav } from '../nav';
 import { useApp } from '../store';
-import type { Charge, ChargeEvento, GenerateChargesResult } from '../types';
+import type { Charge, ChargeEvento, ChargePix, EncargosCobranca, GenerateChargesResult } from '../types';
 import {
   Badge, Button, Card, Empty, Field, Modal, PageHeader, QRCode, SectionTitle, StatCard,
   Tabs, inputClass, type Tone,
 } from '../ui';
 import {
-  fmtBRL, fmtCompetencia, fmtDate, situacaoCobranca, todayISO, type SituacaoCobranca,
+  encargosCobranca, fmtBRL, fmtCompetencia, fmtDate, situacaoCobranca, todayISO, totalPagoCobranca,
+  type SituacaoCobranca,
 } from '../utils';
 
 const FORMA_LABEL: Record<string, string> = {
@@ -84,19 +85,30 @@ export function PagamentosPage() {
   const [ultimoResultado, setUltimoResultado] = useState<GenerateChargesResult | null>(null);
 
   const [pixCharge, setPixCharge] = useState<Charge | null>(null);
-  const [pixData, setPixData] = useState<{ payload: string; valor: number; recebedor: string; cidade: string; pixTipo: string; chave: string } | null>(null);
+  const [pixData, setPixData] = useState<ChargePix | null>(null);
   const [pixLoading, setPixLoading] = useState(false);
   const [pixErro, setPixErro] = useState('');
 
   const [confirmTarget, setConfirmTarget] = useState<Charge | null>(null);
   const [formaPagamento, setFormaPagamento] = useState('pix');
   const [observacao, setObservacao] = useState('');
+  const [aplicarEncargos, setAplicarEncargos] = useState(true);
   const [processando, setProcessando] = useState(false);
 
   const [cancelTarget, setCancelTarget] = useState<Charge | null>(null);
   const [detalheTarget, setDetalheTarget] = useState<Charge | null>(null);
 
   const charges = state.charges;
+
+  /** Encargos, total e composição exibidos para a cobrança conforme o status. */
+  const calcCobranca = (c: Charge): { encargos: EncargosCobranca; total: number; multa: number; juros: number } => {
+    const encargos = encargosCobranca(c, config);
+    if (c.status === 'pago') {
+      return { encargos, total: totalPagoCobranca(c), multa: c.multaAplicada ?? 0, juros: c.jurosAplicados ?? 0 };
+    }
+    if (c.status === 'cancelado') return { encargos, total: c.valor, multa: 0, juros: 0 };
+    return { encargos, total: encargos.total, multa: encargos.multa, juros: encargos.juros };
+  };
 
   const resumo = useMemo(() => {
     let recebido = 0;
@@ -109,13 +121,14 @@ export function PagamentosPage() {
       if (c.status === 'cancelado') continue;
       const situacao = situacaoCobranca(c);
       if (situacao === 'pago') {
-        recebido += c.valor;
+        recebido += totalPagoCobranca(c);
         pagas += 1;
       } else {
-        emAberto += c.valor;
+        const valorAtual = encargosCobranca(c, config).total;
+        emAberto += valorAtual;
         abertas += 1;
         if (situacao === 'vencido') {
-          vencido += c.valor;
+          vencido += valorAtual;
           vencidas += 1;
         }
       }
@@ -124,7 +137,7 @@ export function PagamentosPage() {
       emitido: recebido + emAberto, recebido, emAberto, vencido, pagas, abertas, vencidas,
       total: charges.filter((c) => c.status !== 'cancelado').length,
     };
-  }, [charges]);
+  }, [charges, config]);
 
   const competencias = useMemo(
     () => Array.from(new Set(charges.map((c) => c.competencia))).sort().reverse(),
@@ -212,18 +225,20 @@ export function PagamentosPage() {
     setConfirmTarget(c);
     setFormaPagamento('pix');
     setObservacao('');
+    setAplicarEncargos(true);
   };
 
   const fecharConfirmar = () => {
     setConfirmTarget(null);
     setObservacao('');
+    setAplicarEncargos(true);
     setProcessando(false);
   };
 
   const confirmar = async () => {
     if (!confirmTarget) return;
     setProcessando(true);
-    const ok = await confirmCharge(confirmTarget.id, { formaPagamento, observacao: observacao.trim() });
+    const ok = await confirmCharge(confirmTarget.id, { formaPagamento, observacao: observacao.trim(), aplicarEncargos });
     setProcessando(false);
     if (ok) fecharConfirmar();
   };
@@ -238,13 +253,13 @@ export function PagamentosPage() {
 
   const exportarPDF = async () => {
     const { exportarPagamentosPDF } = await import('../exports');
-    exportarPagamentosPDF(listaGestor, resumo);
+    exportarPagamentosPDF(listaGestor, resumo, config);
     notify('Relação de pagamentos em PDF gerada.');
   };
 
   const exportarExcel = async () => {
     const { exportarPagamentosExcel } = await import('../exports');
-    exportarPagamentosExcel(listaGestor);
+    exportarPagamentosExcel(listaGestor, config);
     notify('Planilha de pagamentos em Excel gerada.');
   };
 
@@ -258,6 +273,8 @@ export function PagamentosPage() {
     const situacao = situacaoCobranca(c);
     const meta = SITUACAO_META[situacao];
     const pendente = c.status === 'pendente';
+    const { total, multa, juros, encargos } = calcCobranca(c);
+    const temEncargos = multa + juros > 0;
     return (
       <Card key={c.id} className="p-4">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
@@ -286,6 +303,13 @@ export function PagamentosPage() {
                   {c.observacao ? ` · ${c.observacao}` : ''}
                 </p>
               )}
+              {temEncargos && (
+                <p className={`mt-1 text-[11px] leading-relaxed ${c.status === 'pago' ? 'text-slate-500' : 'text-rose-600'}`}>
+                  {c.status === 'pago'
+                    ? `Original ${fmtBRL(c.valor)} + multa ${fmtBRL(multa)} + juros ${fmtBRL(juros)} = ${fmtBRL(total)}`
+                    : `${encargos.diasAtraso} dia(s) em atraso (${encargos.diasCobrados} após carência de ${encargos.carenciaDias} dia(s)) · multa ${fmtBRL(multa)} + juros ${fmtBRL(juros)}`}
+                </p>
+              )}
               {c.status === 'cancelado' && (
                 <p className="mt-2 text-[11px] text-slate-400">
                   Cobrança cancelada{c.canceladoPor ? ` por ${c.canceladoPor}` : ''}{c.canceladoEm ? ` em ${fmtDataHora(c.canceladoEm)}` : ''}.
@@ -295,7 +319,10 @@ export function PagamentosPage() {
             </div>
           </div>
           <div className="flex shrink-0 flex-col gap-2 sm:items-end">
-            <p className="text-lg font-extrabold tracking-tight text-slate-900">{fmtBRL(c.valor)}</p>
+            <p className="text-lg font-extrabold tracking-tight text-slate-900">{fmtBRL(total)}</p>
+            {temEncargos && (
+              <p className="text-[10px] text-slate-400">original {fmtBRL(c.valor)} + encargos</p>
+            )}
             <div className="flex flex-wrap gap-2 sm:justify-end">
               {pendente && (
                 gestor ? (
@@ -544,14 +571,29 @@ export function PagamentosPage() {
                 <p className="mt-0.5 font-semibold text-slate-800">{pixData.recebedor}</p>
               </div>
               <div className="rounded-xl bg-slate-50 p-3">
-                <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">Valor</p>
+                <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">Valor a pagar</p>
                 <p className="mt-0.5 font-semibold text-slate-800">{fmtBRL(pixData.valor)}</p>
+                {pixData.valorOriginal !== undefined && pixData.valor > pixData.valorOriginal && (
+                  <p className="mt-0.5 text-[10px] text-slate-500">Original {fmtBRL(pixData.valorOriginal)}</p>
+                )}
               </div>
               <div className="col-span-2 rounded-xl bg-slate-50 p-3">
                 <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">Chave Pix ({pixData.pixTipo})</p>
                 <p className="mt-0.5 break-all font-semibold text-slate-800">{pixData.chave}</p>
               </div>
             </div>
+            {pixData.encargos && pixData.encargos.multa + pixData.encargos.juros > 0 && (
+              <div className="rounded-xl border border-rose-200 bg-rose-50 p-3 text-[11px] leading-relaxed text-rose-800">
+                <p className="font-bold">Encargos por atraso</p>
+                <p className="mt-0.5">
+                  {pixData.encargos.diasAtraso} dia(s) em atraso · {pixData.encargos.diasCobrados} dia(s) cobrados após carência de {pixData.encargos.carenciaDias} dia(s)
+                </p>
+                <p className="mt-1 flex justify-between"><span>Valor original</span><span>{fmtBRL(pixData.valorOriginal ?? pixData.valor)}</span></p>
+                <p className="flex justify-between"><span>Multa ({config?.multaAtrasoPercentual ?? 0}%)</span><span>{fmtBRL(pixData.encargos.multa)}</span></p>
+                <p className="flex justify-between"><span>Juros ({config?.jurosAtrasoPercentualMes ?? 0}% a.m.)</span><span>{fmtBRL(pixData.encargos.juros)}</span></p>
+                <p className="mt-1 flex justify-between border-t border-rose-200 pt-1 font-bold"><span>Total a pagar</span><span>{fmtBRL(pixData.valor)}</span></p>
+              </div>
+            )}
             <Field label="Pix copia e cola" hint="Selecione o código ou use o botão para copiar.">
               <textarea
                 readOnly
@@ -590,14 +632,38 @@ export function PagamentosPage() {
           </>
         }
       >
-        {confirmTarget && (
+        {confirmTarget && (() => {
+          const encargos = encargosCobranca(confirmTarget, config);
+          const temEncargos = encargos.diasCobrados > 0 && encargos.multa + encargos.juros > 0;
+          const multaFinal = temEncargos && aplicarEncargos ? encargos.multa : 0;
+          const jurosFinal = temEncargos && aplicarEncargos ? encargos.juros : 0;
+          const totalFinal = Math.round((Number(confirmTarget.valor) + multaFinal + jurosFinal) * 100) / 100;
+          return (
           <div className="space-y-4">
             <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5 text-xs">
               <div className="flex items-start justify-between gap-2">
                 <p className="font-bold text-slate-800">{confirmTarget.unidade} · {confirmTarget.descricao}</p>
-                <Badge tone="amber">{fmtBRL(confirmTarget.valor)}</Badge>
+                <Badge tone={temEncargos && aplicarEncargos ? 'red' : 'amber'}>{fmtBRL(totalFinal)}</Badge>
               </div>
               <p className="mt-1 text-slate-500">Competência {fmtCompetencia(confirmTarget.competencia)} · vencimento {fmtDate(confirmTarget.vencimento)}</p>
+              {temEncargos && (
+                <div className="mt-3 rounded-lg border border-rose-200 bg-rose-50 p-2.5 text-[11px] text-rose-800">
+                  <p className="font-bold">
+                    Encargos por atraso · {encargos.diasAtraso} dia(s) em atraso ({encargos.diasCobrados} após carência de {encargos.carenciaDias} dia(s))
+                  </p>
+                  <p className="mt-1 flex justify-between"><span>Valor original</span><span>{fmtBRL(confirmTarget.valor)}</span></p>
+                  <p className="flex justify-between"><span>Multa</span><span>{fmtBRL(multaFinal)}</span></p>
+                  <p className="flex justify-between"><span>Juros</span><span>{fmtBRL(jurosFinal)}</span></p>
+                  <p className="mt-1 flex justify-between border-t border-rose-200 pt-1 font-bold"><span>Total a receber</span><span>{fmtBRL(totalFinal)}</span></p>
+                  <label className="mt-2 flex items-center gap-2 text-[11px] font-semibold text-rose-900">
+                    <input type="checkbox" checked={aplicarEncargos} onChange={(e) => setAplicarEncargos(e.target.checked)} />
+                    Aplicar multa e juros neste recebimento
+                  </label>
+                  {!aplicarEncargos && (
+                    <p className="mt-1 text-[10px] text-rose-700">Desmarcado: a baixa registra apenas o valor original, sem multa nem juros.</p>
+                  )}
+                </div>
+              )}
               {confirmTarget.itens.length > 0 && (
                 <ul className="mt-2 space-y-0.5 text-[11px] text-slate-500">
                   {confirmTarget.itens.map((item, i) => <li key={`${confirmTarget.id}-${i}`}>• {item.descricao} — {fmtBRL(item.valor)}</li>)}
@@ -616,7 +682,8 @@ export function PagamentosPage() {
               Confirme apenas depois de verificar o recebimento na conta do condomínio. A ação fica registrada na auditoria com seu nome e data/hora.
             </p>
           </div>
-        )}
+          );
+        })()}
       </Modal>
 
       <Modal
@@ -693,6 +760,8 @@ export function PagamentosPage() {
           const situacao = situacaoCobranca(detalheTarget);
           const meta = SITUACAO_META[situacao];
           const eventos = eventosDaCobranca(detalheTarget);
+          const detalhe = calcCobranca(detalheTarget);
+          const temEncargosDetalhe = detalhe.multa + detalhe.juros > 0;
           return (
             <div className="space-y-4">
               <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5">
@@ -701,8 +770,23 @@ export function PagamentosPage() {
                     <Badge tone={meta.tone}>{meta.label}</Badge>
                     <Badge tone="slate">{detalheTarget.tipo === 'taxa' ? 'Mensal' : 'Reserva'}</Badge>
                   </div>
-                  <p className="text-lg font-extrabold tracking-tight text-slate-900">{fmtBRL(detalheTarget.valor)}</p>
+                  <p className="text-lg font-extrabold tracking-tight text-slate-900">{fmtBRL(detalhe.total)}</p>
                 </div>
+                {temEncargosDetalhe && (
+                  <div className="mt-3 rounded-lg border border-rose-100 bg-rose-50 p-2.5 text-[11px] text-rose-800">
+                    <p className="font-bold">
+                      {detalheTarget.status === 'pago'
+                        ? 'Encargos aplicados no pagamento'
+                        : `Encargos por atraso · ${detalhe.encargos.diasAtraso} dia(s) em atraso (${detalhe.encargos.diasCobrados} após carência)`}
+                    </p>
+                    <p className="mt-0.5 flex justify-between"><span>Valor original</span><span>{fmtBRL(detalheTarget.valor)}</span></p>
+                    <p className="flex justify-between"><span>Multa</span><span>{fmtBRL(detalhe.multa)}</span></p>
+                    <p className="flex justify-between"><span>Juros</span><span>{fmtBRL(detalhe.juros)}</span></p>
+                    <p className="mt-1 flex justify-between border-t border-rose-200 pt-1 font-bold">
+                      <span>{detalheTarget.status === 'pago' ? 'Total pago' : 'Total atualizado'}</span><span>{fmtBRL(detalhe.total)}</span>
+                    </p>
+                  </div>
+                )}
                 <dl className="mt-3 grid grid-cols-2 gap-2 text-xs">
                   <div>
                     <dt className="text-slate-400">Unidade</dt>

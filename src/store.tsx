@@ -60,7 +60,7 @@ interface StoreValue {
   savePaymentSettings: (data: Partial<Setting>) => Promise<boolean>;
   generateCharges: (competencia: string) => Promise<GenerateChargesResult | null>;
   chargeReservation: (reservationId: string) => Promise<Charge | null>;
-  confirmCharge: (id: string, data?: { observacao?: string; formaPagamento?: string }) => Promise<boolean>;
+  confirmCharge: (id: string, data?: { observacao?: string; formaPagamento?: string; aplicarEncargos?: boolean }) => Promise<boolean>;
   cancelCharge: (id: string) => Promise<boolean>;
   fetchChargePix: (id: string) => Promise<ChargePix | null>;
   login: (email: string, password: string) => Promise<{ ok: boolean; twoFactorRequired?: boolean }>;
@@ -661,7 +661,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     }
   }, [refresh, notify, fail]);
 
-  const confirmCharge = useCallback(async (id: string, data?: { observacao?: string; formaPagamento?: string }) => {
+  const confirmCharge = useCallback(async (id: string, data?: { observacao?: string; formaPagamento?: string; aplicarEncargos?: boolean }) => {
     try {
       await api(`/payments/charges/${encodeURIComponent(id)}/confirm`, { method: 'POST', body: JSON.stringify(data ?? {}) });
       await refresh();

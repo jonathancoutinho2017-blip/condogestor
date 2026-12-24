@@ -86,6 +86,7 @@ function proximaCompetencia(competencia: string) {
   return mes === 12 ? `${ano + 1}-01` : `${ano}-${String(mes + 1).padStart(2, '0')}`;
 }
 const emDias = (dias: number) => new Date(Date.now() + dias * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+const centavos = (valor: number) => Math.round(valor * 100) / 100;
 
 interface Cobranca {
   id: string;
@@ -576,4 +577,186 @@ test('isolamento entre condomínios nas cobranças e na configuração de pagame
   assert.equal(dadosC2.chave, '98765432000110');
   assert.ok(dadosC2.payload.includes('98765432000110'));
   assert.ok(dadosC2.payload.includes('5406300.00'));
+});
+
+test('configuração de encargos por atraso valida limites, persiste e audita', async () => {
+  const admin = await login('admin@condogestor.com.br');
+
+  const invalidos: { campo: string; valor: number; trecho: string }[] = [
+    { campo: 'multaAtrasoPercentual', valor: 25, trecho: 'multa por atraso' },
+    { campo: 'multaAtrasoPercentual', valor: -1, trecho: 'multa por atraso' },
+    { campo: 'jurosAtrasoPercentualMes', valor: 20.5, trecho: 'juros por atraso' },
+    { campo: 'jurosAtrasoPercentualMes', valor: -0.5, trecho: 'juros por atraso' },
+    { campo: 'carenciaAtrasoDias', valor: 1.5, trecho: 'carência por atraso' },
+    { campo: 'carenciaAtrasoDias', valor: 31, trecho: 'carência por atraso' },
+  ];
+  for (const item of invalidos) {
+    const r = await pedir('/payments/settings', { method: 'PUT', token: admin, corpo: { [item.campo]: item.valor } });
+    assert.equal(r.status, 400, `${item.campo}=${item.valor} deveria ser rejeitado`);
+    assert.ok(((r.corpo as { error?: string }).error ?? '').toLowerCase().includes(item.trecho), JSON.stringify(r.corpo));
+  }
+
+  const salvo = await pedir('/payments/settings', {
+    method: 'PUT', token: admin,
+    corpo: { multaAtrasoPercentual: 2, jurosAtrasoPercentualMes: 1.5, carenciaAtrasoDias: 3 },
+  });
+  assert.equal(salvo.status, 200, JSON.stringify(salvo.corpo));
+  const config = salvo.corpo as {
+    multaAtrasoPercentual: number; jurosAtrasoPercentualMes: number; carenciaAtrasoDias: number;
+    taxaCondominial: number; pixChave: string;
+  };
+  assert.equal(config.multaAtrasoPercentual, 2);
+  assert.equal(config.jurosAtrasoPercentualMes, 1.5);
+  assert.equal(config.carenciaAtrasoDias, 3);
+  // Demais campos permanecem intactos.
+  assert.equal(config.taxaCondominial, 500);
+  assert.equal(config.pixChave, 'financeiro@condominio.com.br');
+
+  const estado = await pedir('/state', { token: admin });
+  const auditoria = (estado.corpo as { audit: { acao: string; detalhe?: string }[] }).audit;
+  const registro = auditoria.find((a) => a.acao === 'Atualizou configuração de pagamentos' && (a.detalhe ?? '').includes('encargos: multa 2%'));
+  assert.ok(registro, 'auditoria deveria registrar a regra de encargos');
+  assert.ok((registro?.detalhe ?? '').includes('juros 1.5% a.m.'));
+  assert.ok((registro?.detalhe ?? '').includes('carência 3 dia(s)'));
+});
+
+test('encargos por atraso atualizam Pix, baixa com e sem encargos e totais', async () => {
+  const admin = await login('admin@condogestor.com.br');
+  const sindico = await login('sindico@condominio.com.br');
+  const morador = await login('carlos@email.com');
+
+  interface CobrancaComEncargos extends Cobranca {
+    valorPago?: number;
+    multaAplicada?: number;
+    jurosAplicados?: number;
+    valorAtual?: number;
+    encargos?: { emAtraso: boolean; diasAtraso: number; diasCobrados: number; carenciaDias: number; multa: number; juros: number; total: number };
+  }
+
+  const painel = await pedir('/payments/charges', { token: sindico });
+  assert.equal(painel.status, 200);
+  const charges = painel.corpo as CobrancaComEncargos[];
+  const hoje = new Date().toISOString().slice(0, 10);
+  const dias = Math.round((Date.parse(`${hoje}T00:00:00Z`) - Date.parse('2023-09-11T00:00:00Z')) / 86400000);
+  const diasCobrados = dias - 3; // carência configurada: 3 dias
+  assert.ok(diasCobrados > 0);
+
+  // Regras: multa 2% única + juros simples 1,5% a.m. proporcionais aos dias cobrados.
+  const setembro = charges.filter((c) => c.competencia === '2023-09');
+  assert.equal(setembro.length, 10);
+  for (const c of setembro) {
+    assert.ok(c.encargos, `encargos ausentes em ${c.unidade}`);
+    const multa = centavos(c.valor * 0.02);
+    const juros = centavos(c.valor * 0.015 * (diasCobrados / 30));
+    assert.equal(c.encargos.emAtraso, true);
+    assert.equal(c.encargos.carenciaDias, 3);
+    assert.equal(c.encargos.diasAtraso, dias);
+    assert.equal(c.encargos.diasCobrados, diasCobrados);
+    assert.equal(c.encargos.multa, multa);
+    assert.equal(c.encargos.juros, juros);
+    assert.equal(c.encargos.total, centavos(c.valor + multa + juros));
+    assert.equal(c.valorAtual, c.encargos.total);
+  }
+
+  // Cobrança ainda não vencida (próxima competência) não recebe encargos.
+  const futura = charges.find((c) => c.status === 'pendente' && c.vencimento > hoje);
+  assert.ok(futura);
+  assert.equal(futura.encargos?.emAtraso, false);
+  assert.equal(futura.encargos?.multa, 0);
+  assert.equal(futura.encargos?.juros, 0);
+  assert.equal(futura.valorAtual, futura.valor);
+
+  const alvo = setembro.find((c) => c.unidade === 'A-203');
+  assert.ok(alvo);
+  assert.equal(alvo.valor, 500);
+  const totalAlvo = alvo.encargos!.total;
+
+  const pix = await pedir(`/payments/charges/${alvo.id}/pix`, { token: morador });
+  assert.equal(pix.status, 200, JSON.stringify(pix.corpo));
+  const dadosPix = pix.corpo as {
+    payload: string; valor: number; valorOriginal: number;
+    encargos: { emAtraso: boolean; diasAtraso: number; diasCobrados: number; multa: number; juros: number; total: number };
+  };
+  assert.equal(dadosPix.valorOriginal, 500);
+  assert.equal(dadosPix.valor, totalAlvo);
+  assert.equal(dadosPix.encargos.total, totalAlvo);
+  assert.equal(dadosPix.encargos.diasAtraso, dias);
+  assert.equal(dadosPix.encargos.diasCobrados, diasCobrados);
+  assert.equal(dadosPix.encargos.multa, alvo.encargos!.multa);
+  assert.equal(dadosPix.encargos.juros, alvo.encargos!.juros);
+  assert.ok(dadosPix.encargos.multa > 0 && dadosPix.encargos.juros > 0);
+  assert.ok(dadosPix.payload.includes(`5406${totalAlvo.toFixed(2)}`));
+
+  // Baixa padrão aplica os encargos calculados na data da confirmação.
+  const confirmacao = await pedir(`/payments/charges/${alvo.id}/confirm`, {
+    method: 'POST', token: sindico, corpo: { formaPagamento: 'pix', observacao: 'Pix com encargos' },
+  });
+  assert.equal(confirmacao.status, 200, JSON.stringify(confirmacao.corpo));
+  const paga = confirmacao.corpo as CobrancaComEncargos;
+  assert.equal(paga.status, 'pago');
+  assert.equal(paga.valorPago, totalAlvo);
+  assert.equal(paga.multaAplicada, alvo.encargos!.multa);
+  assert.equal(paga.jurosAplicados, alvo.encargos!.juros);
+  const eventoPaga = paga.eventos?.[paga.eventos.length - 1];
+  assert.equal(eventoPaga?.tipo, 'paga');
+  assert.ok((eventoPaga?.descricao ?? '').includes(`multa R$`));
+  assert.ok((eventoPaga?.descricao ?? '').includes(`juros R$`));
+  assert.ok((eventoPaga?.descricao ?? '').includes(`${diasCobrados} dia(s) de atraso`));
+
+  // Baixa com aplicarEncargos=false registra somente o valor original.
+  const alvoSem = setembro.find((c) => c.unidade === 'B-102');
+  assert.ok(alvoSem);
+  assert.equal(alvoSem.valor, 500);
+  const semEncargos = await pedir(`/payments/charges/${alvoSem.id}/confirm`, {
+    method: 'POST', token: sindico, corpo: { formaPagamento: 'transferencia', aplicarEncargos: false },
+  });
+  assert.equal(semEncargos.status, 200, JSON.stringify(semEncargos.corpo));
+  const pagaSem = semEncargos.corpo as CobrancaComEncargos;
+  assert.equal(pagaSem.status, 'pago');
+  assert.equal(pagaSem.valorPago, alvoSem.valor);
+  assert.equal(pagaSem.multaAplicada, undefined);
+  assert.equal(pagaSem.jurosAplicados, undefined);
+  const eventoSem = pagaSem.eventos?.[pagaSem.eventos.length - 1];
+  assert.ok(!(eventoSem?.descricao ?? '').includes('multa R$'));
+
+  // Auditoria registra a composição do valor recebido com encargos.
+  const estado = await pedir('/state', { token: admin });
+  const auditoria = (estado.corpo as { audit: { acao: string; detalhe?: string }[] }).audit;
+  const registro = auditoria.find((a) => a.acao === 'Confirmou pagamento'
+    && (a.detalhe ?? '').includes('A-203') && (a.detalhe ?? '').includes('multa R$'));
+  assert.ok(registro);
+  assert.ok((registro?.detalhe ?? '').includes('juros R$'));
+  assert.ok((registro?.detalhe ?? '').includes('dia(s) de atraso'));
+
+  // Painel: paga mostra o total recebido; pendentes mantêm os encargos vigentes; sem encargos fica o original.
+  const painelDepois = await pedir('/payments/charges', { token: sindico });
+  const depois = painelDepois.corpo as CobrancaComEncargos[];
+  const pagaDepois = depois.find((c) => c.id === alvo.id);
+  assert.ok(pagaDepois);
+  assert.equal(pagaDepois.valorAtual, totalAlvo);
+  assert.equal(pagaDepois.encargos?.total, 500);
+  assert.equal(depois.find((c) => c.id === alvoSem.id)?.valorAtual, alvoSem.valor);
+  const pendenteDepois = depois.find((c) => c.competencia === '2023-09' && c.status === 'pendente');
+  assert.ok(pendenteDepois?.encargos);
+  assert.equal(pendenteDepois?.valorAtual, pendenteDepois?.encargos?.total);
+  assert.ok((pendenteDepois?.valorAtual ?? 0) > (pendenteDepois?.valor ?? 0));
+
+  // Zerar as regras desliga os encargos das pendentes e fica auditado.
+  const zerado = await pedir('/payments/settings', {
+    method: 'PUT', token: admin,
+    corpo: { multaAtrasoPercentual: 0, jurosAtrasoPercentualMes: 0, carenciaAtrasoDias: 0 },
+  });
+  assert.equal(zerado.status, 200, JSON.stringify(zerado.corpo));
+  const painelZerado = await pedir('/payments/charges', { token: sindico });
+  const pendenteZerado = (painelZerado.corpo as CobrancaComEncargos[]).find((c) => c.id === pendenteDepois?.id);
+  assert.ok(pendenteZerado);
+  assert.equal(pendenteZerado.valorAtual, pendenteZerado.valor);
+  assert.equal(pendenteZerado.encargos?.multa, 0);
+  assert.equal(pendenteZerado.encargos?.juros, 0);
+  // Cobrança paga mantém o total efetivamente recebido.
+  assert.equal((painelZerado.corpo as CobrancaComEncargos[]).find((c) => c.id === alvo.id)?.valorAtual, totalAlvo);
+
+  const estadoFinal = await pedir('/state', { token: admin });
+  const auditoriaFinal = (estadoFinal.corpo as { audit: { acao: string; detalhe?: string }[] }).audit;
+  assert.ok(auditoriaFinal.some((a) => a.acao === 'Atualizou configuração de pagamentos' && (a.detalhe ?? '').includes('sem encargos por atraso')));
 });

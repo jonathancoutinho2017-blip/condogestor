@@ -105,6 +105,9 @@ export function AdminPage() {
   const [taxaCondominial, setTaxaCondominial] = useState(String(configCobranca?.taxaCondominial ?? 0));
   const [diaVencimento, setDiaVencimento] = useState(String(configCobranca?.diaVencimento ?? 10));
   const [cobranca, setCobranca] = useState(configCobranca?.cobrancaReservas ?? false);
+  const [multaAtraso, setMultaAtraso] = useState(String(configCobranca?.multaAtrasoPercentual ?? 0));
+  const [jurosAtraso, setJurosAtraso] = useState(String(configCobranca?.jurosAtrasoPercentualMes ?? 0));
+  const [carenciaAtraso, setCarenciaAtraso] = useState(String(configCobranca?.carenciaAtrasoDias ?? 0));
   const [valores, setValores] = useState<Record<string, string>>(
     Object.fromEntries(Object.entries(configCobranca?.valores ?? {}).map(([k, v]) => [k, String(v)])),
   );
@@ -122,6 +125,9 @@ export function AdminPage() {
     setTaxaCondominial(String(c?.taxaCondominial ?? 0));
     setDiaVencimento(String(c?.diaVencimento ?? 10));
     setCobranca(c?.cobrancaReservas ?? false);
+    setMultaAtraso(String(c?.multaAtrasoPercentual ?? 0));
+    setJurosAtraso(String(c?.jurosAtrasoPercentualMes ?? 0));
+    setCarenciaAtraso(String(c?.carenciaAtrasoDias ?? 0));
     setValores(Object.fromEntries(Object.entries(c?.valores ?? {}).map(([k, v]) => [k, String(v)])));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeCondoId]);
@@ -135,6 +141,21 @@ export function AdminPage() {
     }
     if (!Number.isInteger(dia) || dia < 1 || dia > 31) {
       notify('O dia de vencimento deve ser um número entre 1 e 31.', 'error');
+      return;
+    }
+    const multa = Number(multaAtraso.replace(',', '.'));
+    const juros = Number(jurosAtraso.replace(',', '.'));
+    const carencia = Number(carenciaAtraso);
+    if (!Number.isFinite(multa) || multa < 0 || multa > 20) {
+      notify('A multa por atraso deve ficar entre 0% e 20%.', 'error');
+      return;
+    }
+    if (!Number.isFinite(juros) || juros < 0 || juros > 20) {
+      notify('Os juros por atraso devem ficar entre 0% e 20% ao mês.', 'error');
+      return;
+    }
+    if (!Number.isInteger(carencia) || carencia < 0 || carencia > 30) {
+      notify('A carência por atraso deve ser um número inteiro de 0 a 30 dias.', 'error');
       return;
     }
     const valoresNumericos: Record<string, number> = {};
@@ -152,6 +173,9 @@ export function AdminPage() {
       cidade: cidade.trim(),
       taxaCondominial: taxa,
       diaVencimento: dia,
+      multaAtrasoPercentual: multa,
+      jurosAtrasoPercentualMes: juros,
+      carenciaAtrasoDias: carencia,
       cobrancaReservas: cobranca,
       valores: valoresNumericos,
     });
@@ -182,6 +206,9 @@ export function AdminPage() {
     notify(`Módulo "${nome}" ${valor ? 'ativado' : 'desativado'}.`, 'info');
   };
 
+  const encargosConfigurados = (Number(String(multaAtraso).replace(',', '.')) || 0) > 0
+    || (Number(String(jurosAtraso).replace(',', '.')) || 0) > 0;
+
   return (
     <div className="space-y-5">
       <PageHeader
@@ -202,8 +229,8 @@ export function AdminPage() {
         <SectionTitle title="Recebimento de pagamentos" action={<Badge tone={pagamentosAtivos ? 'green' : 'slate'}>{pagamentosAtivos ? 'Ativo' : 'Inativo'}</Badge>} />
         <p className="mb-3 max-w-4xl text-xs leading-relaxed text-slate-500">
           Cadastre a conta que recebe a taxa condominial e as reservas do condomínio em uso ({condominioAtual?.nome ?? 'Condomínio'}).
-          Na Fase 1 o pagamento é por Pix estático (BR Code gerado no servidor) e a baixa é confirmada manualmente pelo síndico em Pagamentos.
-          Boleto registrado e baixa automática por Pix dinâmico dependem da contratação de um provedor (Fase 2).
+          Na Fase 1 o pagamento é por Pix estático (BR Code gerado no servidor) e a baixa é confirmada manualmente pelo síndico em Pagamentos,
+          com multa e juros por atraso configuráveis abaixo. Boleto registrado e baixa automática por Pix dinâmico dependem da contratação de um provedor (Fase 2).
         </p>
         <Toggle
           checked={pagamentosAtivos}
@@ -268,6 +295,29 @@ export function AdminPage() {
               ))}
             </div>
           )}
+        </div>
+
+        <div className="mt-5 border-t border-slate-100 pt-4">
+          <SectionTitle
+            title="Encargos por atraso"
+            action={<Badge tone={encargosConfigurados ? 'green' : 'slate'}>{encargosConfigurados ? 'Configurados' : 'Desativados'}</Badge>}
+          />
+          <p className="mb-2 text-xs leading-relaxed text-slate-500">
+            Aplicados somente a cobranças pendentes após o vencimento e a carência. A multa incide uma única vez sobre o valor original;
+            os juros são simples e proporcionais aos dias em atraso (percentual mensal ÷ 30). Deixe 0 para não cobrar.
+            O cálculo aparece no Pix, no detalhe, no comprovante e no resumo financeiro.
+          </p>
+          <div className="grid gap-3 sm:grid-cols-3">
+            <Field label="Multa por atraso (%)" hint="Entre 0% e 20%, aplicada uma vez após a carência.">
+              <input className={inputClass} value={multaAtraso} inputMode="decimal" onChange={(e) => setMultaAtraso(e.target.value.replace(/[^0-9.,]/g, ''))} placeholder="Ex.: 2" />
+            </Field>
+            <Field label="Juros por atraso (% ao mês)" hint="Entre 0% e 20% ao mês, proporcionais aos dias em atraso.">
+              <input className={inputClass} value={jurosAtraso} inputMode="decimal" onChange={(e) => setJurosAtraso(e.target.value.replace(/[^0-9.,]/g, ''))} placeholder="Ex.: 1" />
+            </Field>
+            <Field label="Carência para encargos (dias)" hint="Inteiro de 0 a 30. Dias de atraso dentro da carência não geram encargos.">
+              <input className={inputClass} type="number" min={0} max={30} value={carenciaAtraso} onChange={(e) => setCarenciaAtraso(e.target.value)} />
+            </Field>
+          </div>
         </div>
 
         <div className="mt-4 flex flex-wrap items-center gap-3">
