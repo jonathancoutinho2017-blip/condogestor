@@ -108,6 +108,10 @@ export interface Setting {
   multaAtrasoPercentual?: number;
   jurosAtrasoPercentualMes?: number;
   carenciaAtrasoDias?: number;
+  /** Avisos automáticos de vencimento e atraso por push para os moradores da unidade. */
+  avisosCobrancaAtivos?: boolean;
+  /** Dias de antecedência do lembrete (0–15; 0 desativa o lembrete, mantendo o aviso de atraso). */
+  diasAntecedenciaAviso?: number;
 }
 
 export interface RegrasEncargos {
@@ -141,6 +145,12 @@ export interface ChargeEvento {
   por?: string;
 }
 
+export interface ChargeAviso {
+  tipo: 'lembrete' | 'atraso';
+  em: string;
+  destinatarios: number;
+}
+
 export interface Charge {
   id: string;
   unidade: string;
@@ -164,6 +174,8 @@ export interface Charge {
   valorPago?: number;
   multaAplicada?: number;
   jurosAplicados?: number;
+  /** Avisos automáticos já processados para esta cobrança (no máximo um por tipo). */
+  avisos?: ChargeAviso[];
 }
 
 export interface Invite {

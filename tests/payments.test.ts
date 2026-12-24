@@ -107,6 +107,7 @@ interface Cobranca {
   canceladoEm?: string;
   canceladoPor?: string;
   eventos?: { em: string; tipo: string; descricao: string; por?: string }[];
+  avisos?: { tipo: 'lembrete' | 'atraso'; em: string; destinatarios: number }[];
 }
 
 before(async () => {
@@ -759,4 +760,106 @@ test('encargos por atraso atualizam Pix, baixa com e sem encargos e totais', asy
   const estadoFinal = await pedir('/state', { token: admin });
   const auditoriaFinal = (estadoFinal.corpo as { audit: { acao: string; detalhe?: string }[] }).audit;
   assert.ok(auditoriaFinal.some((a) => a.acao === 'Atualizou configuração de pagamentos' && (a.detalhe ?? '').includes('sem encargos por atraso')));
+});
+
+test('configuração de avisos automáticos valida antecedência, persiste e audita', async () => {
+  const admin = await login('admin@condogestor.com.br');
+  const sindico = await login('sindico@condominio.com.br');
+
+  for (const valor of [-1, 16, 1.5]) {
+    const r = await pedir('/payments/settings', { method: 'PUT', token: admin, corpo: { diasAntecedenciaAviso: valor } });
+    assert.equal(r.status, 400, `antecedência ${valor} deveria ser rejeitada`);
+    assert.ok(((r.corpo as { error?: string }).error ?? '').toLowerCase().includes('antecedência'), JSON.stringify(r.corpo));
+  }
+
+  const salvo = await pedir('/payments/settings', {
+    method: 'PUT', token: admin, corpo: { avisosCobrancaAtivos: true, diasAntecedenciaAviso: 7 },
+  });
+  assert.equal(salvo.status, 200, JSON.stringify(salvo.corpo));
+  const config = salvo.corpo as {
+    avisosCobrancaAtivos: boolean; diasAntecedenciaAviso: number; pagamentosAtivos: boolean; pixChave?: string;
+  };
+  assert.equal(config.avisosCobrancaAtivos, true);
+  assert.equal(config.diasAntecedenciaAviso, 7);
+  // Demais campos permanecem intactos.
+  assert.equal(config.pagamentosAtivos, true);
+  assert.equal(config.pixChave, 'financeiro@condominio.com.br');
+
+  const lido = await pedir('/payments/settings', { token: admin });
+  assert.equal((lido.corpo as { avisosCobrancaAtivos: boolean; diasAntecedenciaAviso: number }).avisosCobrancaAtivos, true);
+  assert.equal((lido.corpo as { diasAntecedenciaAviso: number }).diasAntecedenciaAviso, 7);
+
+  const estado = await pedir('/state', { token: admin });
+  const auditoria = (estado.corpo as { audit: { acao: string; detalhe?: string }[] }).audit;
+  assert.ok(auditoria.some((a) => a.acao === 'Atualizou configuração de pagamentos'
+    && (a.detalhe ?? '').includes('avisos push: 7 dia(s) de antecedência e atraso')));
+
+  // Somente o administrador dispara a rotina manualmente.
+  assert.equal((await pedir('/payments/avisos/executar', { method: 'POST', token: sindico })).status, 403);
+  assert.equal((await pedir('/payments/avisos/executar', { method: 'POST' })).status, 401);
+});
+
+test('execução de avisos envia uma vez por etapa, registra na cobrança e audita', async () => {
+  const admin = await login('admin@condogestor.com.br');
+
+  const antes = await pedir('/payments/charges', { token: admin });
+  assert.equal(antes.status, 200);
+  const cobrancas = antes.corpo as Cobranca[];
+  const hoje = new Date().toISOString().slice(0, 10);
+  const emDiasAte = (iso: string) => Math.round((Date.parse(`${iso}T00:00:00Z`) - Date.parse(`${hoje}T00:00:00Z`)) / 86400000);
+  const porVencer = cobrancas.find((c) => c.status === 'pendente' && emDiasAte(c.vencimento) >= 0 && emDiasAte(c.vencimento) <= 7);
+  const vencida = cobrancas.find((c) => c.status === 'pendente' && c.vencimento < hoje);
+  assert.ok(porVencer, 'deveria existir cobrança pendente dentro da antecedência de 7 dias');
+  assert.ok(vencida, 'deveria existir cobrança pendente vencida');
+
+  const execucao = await pedir('/payments/avisos/executar', { method: 'POST', token: admin });
+  assert.equal(execucao.status, 200, JSON.stringify(execucao.corpo));
+  const resultado = execucao.corpo as { ok: boolean; total: number; lembretes: number; atrasos: number; destinatarios: number };
+  assert.equal(resultado.ok, true);
+  assert.ok(resultado.lembretes >= 1);
+  assert.ok(resultado.atrasos >= 1);
+  assert.equal(resultado.total, resultado.lembretes + resultado.atrasos);
+  // O servidor de teste não tem inscrições push reais: o aviso é registrado com 0 destinatários.
+  assert.equal(resultado.destinatarios, 0);
+
+  const depois = (await pedir('/payments/charges', { token: admin })).corpo as Cobranca[];
+  const atualizadaPorVencer = depois.find((c) => c.id === porVencer.id);
+  assert.equal(atualizadaPorVencer?.avisos?.filter((a) => a.tipo === 'lembrete').length, 1);
+  assert.equal(atualizadaPorVencer?.avisos?.[0].tipo, 'lembrete');
+  assert.equal(atualizadaPorVencer?.avisos?.[0].destinatarios, 0);
+  assert.ok(atualizadaPorVencer?.avisos?.[0].em && !Number.isNaN(Date.parse(atualizadaPorVencer.avisos[0].em)));
+  const atualizadaVencida = depois.find((c) => c.id === vencida.id);
+  assert.equal(atualizadaVencida?.avisos?.filter((a) => a.tipo === 'atraso').length, 1);
+  for (const c of depois) {
+    const tipos = (c.avisos ?? []).map((a) => a.tipo);
+    assert.equal(new Set(tipos).size, tipos.length, `aviso duplicado em ${c.id}`);
+  }
+  const naoPendentes = depois.filter((c) => c.status !== 'pendente');
+  assert.ok(naoPendentes.every((c) => !c.avisos?.length));
+
+  // Segunda execução não repete avisos já processados.
+  const repetida = await pedir('/payments/avisos/executar', { method: 'POST', token: admin });
+  assert.equal(repetida.status, 200);
+  const r2 = repetida.corpo as { total: number; lembretes: number; atrasos: number };
+  assert.equal(r2.total, 0);
+  assert.equal(r2.lembretes, 0);
+  assert.equal(r2.atrasos, 0);
+
+  const estado = await pedir('/state', { token: admin });
+  const auditoria = (estado.corpo as { audit: { acao: string; detalhe?: string }[] }).audit;
+  const registro = auditoria.find((a) => a.acao === 'Executou avisos de cobrança');
+  assert.ok(registro);
+  assert.ok((registro?.detalhe ?? '').includes('lembrete(s)'));
+  assert.ok((registro?.detalhe ?? '').includes('aviso(s) de atraso'));
+
+  // Desligar os avisos impede novos processamentos e fica auditado.
+  const desligado = await pedir('/payments/settings', { method: 'PUT', token: admin, corpo: { avisosCobrancaAtivos: false } });
+  assert.equal(desligado.status, 200);
+  const semAvisos = await pedir('/payments/avisos/executar', { method: 'POST', token: admin });
+  assert.equal(semAvisos.status, 200);
+  assert.equal((semAvisos.corpo as { total: number }).total, 0);
+  const estadoFinal = await pedir('/state', { token: admin });
+  const auditoriaFinal = (estadoFinal.corpo as { audit: { acao: string; detalhe?: string }[] }).audit;
+  assert.ok(auditoriaFinal.some((a) => a.acao === 'Atualizou configuração de pagamentos'
+    && (a.detalhe ?? '').includes('sem avisos automáticos')));
 });

@@ -58,6 +58,7 @@ interface StoreValue {
   exportCondoBackup: () => Promise<boolean>;
   restoreCondoBackup: (snapshot: unknown) => Promise<{ ok: boolean; registros?: number; usuarios?: number }>;
   savePaymentSettings: (data: Partial<Setting>) => Promise<boolean>;
+  runPaymentReminders: () => Promise<{ total: number; lembretes: number; atrasos: number; destinatarios: number } | null>;
   generateCharges: (competencia: string) => Promise<GenerateChargesResult | null>;
   chargeReservation: (reservationId: string) => Promise<Charge | null>;
   confirmCharge: (id: string, data?: { observacao?: string; formaPagamento?: string; aplicarEncargos?: boolean }) => Promise<boolean>;
@@ -629,6 +630,19 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     }
   }, [refresh, notify, fail]);
 
+  const runPaymentReminders = useCallback(async () => {
+    try {
+      const result = await api<{ ok: boolean; total: number; lembretes: number; atrasos: number; destinatarios: number }>('/payments/avisos/executar', { method: 'POST' });
+      await refresh();
+      if (!result.total) notify('Nenhuma cobrança elegível a avisos automáticos agora.', 'info');
+      else notify(`${result.total} aviso(s) processado(s): ${result.lembretes} lembrete(s), ${result.atrasos} de atraso · ${result.destinatarios} push enviado(s).`);
+      return { total: result.total, lembretes: result.lembretes, atrasos: result.atrasos, destinatarios: result.destinatarios };
+    } catch (e) {
+      fail(e);
+      return null;
+    }
+  }, [refresh, notify, fail]);
+
   const generateCharges = useCallback(async (competencia: string) => {
     try {
       const result = await api<GenerateChargesResult>('/payments/charges/generate', { method: 'POST', body: JSON.stringify({ competencia }) });
@@ -732,8 +746,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   }, [online]);
 
   const value = useMemo<StoreValue>(
-    () => ({ state, session: state.session, online, busy, syncing, demoRequired, demoKey, configLoading, twoFactorEnabled, activeCondoId, vapidPublicKey, pushEnabled, toasts, setDemoKey, setActiveCondo, createUser, updateUser, deleteUser, changePassword, subscribePush, unsubscribePush, sendTestPush, exportMyData, requestDataDeletion, exportCondoBackup, restoreCondoBackup, savePaymentSettings, generateCharges, chargeReservation, confirmCharge, cancelCharge, fetchChargePix, login, verifyTwoFactor, setupTwoFactor, enableTwoFactor, disableTwoFactor, logout, validateInvite, uploadFiles, saveSignature, add, update, remove, log, notify, sync, refresh, dismissToast }),
-    [state, online, busy, syncing, demoRequired, demoKey, configLoading, twoFactorEnabled, activeCondoId, vapidPublicKey, pushEnabled, toasts, setDemoKey, setActiveCondo, createUser, updateUser, deleteUser, changePassword, subscribePush, unsubscribePush, sendTestPush, exportMyData, requestDataDeletion, exportCondoBackup, restoreCondoBackup, savePaymentSettings, generateCharges, chargeReservation, confirmCharge, cancelCharge, fetchChargePix, login, verifyTwoFactor, setupTwoFactor, enableTwoFactor, disableTwoFactor, logout, validateInvite, uploadFiles, saveSignature, add, update, remove, log, notify, sync, refresh, dismissToast],
+    () => ({ state, session: state.session, online, busy, syncing, demoRequired, demoKey, configLoading, twoFactorEnabled, activeCondoId, vapidPublicKey, pushEnabled, toasts, setDemoKey, setActiveCondo, createUser, updateUser, deleteUser, changePassword, subscribePush, unsubscribePush, sendTestPush, exportMyData, requestDataDeletion, exportCondoBackup, restoreCondoBackup, savePaymentSettings, runPaymentReminders, generateCharges, chargeReservation, confirmCharge, cancelCharge, fetchChargePix, login, verifyTwoFactor, setupTwoFactor, enableTwoFactor, disableTwoFactor, logout, validateInvite, uploadFiles, saveSignature, add, update, remove, log, notify, sync, refresh, dismissToast }),
+    [state, online, busy, syncing, demoRequired, demoKey, configLoading, twoFactorEnabled, activeCondoId, vapidPublicKey, pushEnabled, toasts, setDemoKey, setActiveCondo, createUser, updateUser, deleteUser, changePassword, subscribePush, unsubscribePush, sendTestPush, exportMyData, requestDataDeletion, exportCondoBackup, restoreCondoBackup, savePaymentSettings, runPaymentReminders, generateCharges, chargeReservation, confirmCharge, cancelCharge, fetchChargePix, login, verifyTwoFactor, setupTwoFactor, enableTwoFactor, disableTwoFactor, logout, validateInvite, uploadFiles, saveSignature, add, update, remove, log, notify, sync, refresh, dismissToast],
   );
 
   return <StoreContext.Provider value={value}>{children}</StoreContext.Provider>;

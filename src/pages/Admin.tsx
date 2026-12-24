@@ -64,7 +64,7 @@ const PLANOS = [
 ];
 
 export function AdminPage() {
-  const { state, log, notify, activeCondoId, setActiveCondo, createUser, updateUser, deleteUser, exportCondoBackup, restoreCondoBackup, savePaymentSettings } = useApp();
+  const { state, log, notify, activeCondoId, setActiveCondo, createUser, updateUser, deleteUser, exportCondoBackup, restoreCondoBackup, savePaymentSettings, runPaymentReminders } = useApp();
   const [novoUsuario, setNovoUsuario] = useState(false);
   const inputBackup = useRef<HTMLInputElement>(null);
   const [backupPendente, setBackupPendente] = useState<{ nome: string; info: string; snapshot: unknown } | null>(null);
@@ -108,6 +108,9 @@ export function AdminPage() {
   const [multaAtraso, setMultaAtraso] = useState(String(configCobranca?.multaAtrasoPercentual ?? 0));
   const [jurosAtraso, setJurosAtraso] = useState(String(configCobranca?.jurosAtrasoPercentualMes ?? 0));
   const [carenciaAtraso, setCarenciaAtraso] = useState(String(configCobranca?.carenciaAtrasoDias ?? 0));
+  const [avisosCobrancaAtivos, setAvisosCobrancaAtivos] = useState(configCobranca?.avisosCobrancaAtivos ?? false);
+  const [diasAntecedenciaAviso, setDiasAntecedenciaAviso] = useState(String(configCobranca?.diasAntecedenciaAviso ?? 3));
+  const [executandoAvisos, setExecutandoAvisos] = useState(false);
   const [valores, setValores] = useState<Record<string, string>>(
     Object.fromEntries(Object.entries(configCobranca?.valores ?? {}).map(([k, v]) => [k, String(v)])),
   );
@@ -128,6 +131,8 @@ export function AdminPage() {
     setMultaAtraso(String(c?.multaAtrasoPercentual ?? 0));
     setJurosAtraso(String(c?.jurosAtrasoPercentualMes ?? 0));
     setCarenciaAtraso(String(c?.carenciaAtrasoDias ?? 0));
+    setAvisosCobrancaAtivos(c?.avisosCobrancaAtivos ?? false);
+    setDiasAntecedenciaAviso(String(c?.diasAntecedenciaAviso ?? 3));
     setValores(Object.fromEntries(Object.entries(c?.valores ?? {}).map(([k, v]) => [k, String(v)])));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeCondoId]);
@@ -158,6 +163,11 @@ export function AdminPage() {
       notify('A carência por atraso deve ser um número inteiro de 0 a 30 dias.', 'error');
       return;
     }
+    const diasAviso = Number(diasAntecedenciaAviso);
+    if (!Number.isInteger(diasAviso) || diasAviso < 0 || diasAviso > 15) {
+      notify('A antecedência dos avisos deve ser um número inteiro de 0 a 15 dias.', 'error');
+      return;
+    }
     const valoresNumericos: Record<string, number> = {};
     for (const [area, valor] of Object.entries(valores)) {
       const n = Number(valor.replace(',', '.'));
@@ -176,10 +186,18 @@ export function AdminPage() {
       multaAtrasoPercentual: multa,
       jurosAtrasoPercentualMes: juros,
       carenciaAtrasoDias: carencia,
+      avisosCobrancaAtivos,
+      diasAntecedenciaAviso: diasAviso,
       cobrancaReservas: cobranca,
       valores: valoresNumericos,
     });
     setSalvandoPag(false);
+  };
+
+  const executarAvisosAgora = async () => {
+    setExecutandoAvisos(true);
+    await runPaymentReminders();
+    setExecutandoAvisos(false);
   };
   const [modulos, setModulos] = useState<Record<string, boolean>>({
     'Comunicados e avisos': true,
@@ -318,6 +336,34 @@ export function AdminPage() {
               <input className={inputClass} type="number" min={0} max={30} value={carenciaAtraso} onChange={(e) => setCarenciaAtraso(e.target.value)} />
             </Field>
           </div>
+        </div>
+
+        <div className="mt-5 border-t border-slate-100 pt-4">
+          <SectionTitle
+            title="Avisos automáticos de cobrança"
+            action={<Badge tone={avisosCobrancaAtivos ? 'green' : 'slate'}>{avisosCobrancaAtivos ? 'Ativados' : 'Desativados'}</Badge>}
+          />
+          <p className="mb-2 text-xs leading-relaxed text-slate-500">
+            Com o recebimento e os avisos ativos, o servidor envia notificações push (a cada 6 horas) somente aos moradores
+            da unidade que habilitaram as notificações: um lembrete até a antecedência configurada (ou no dia do vencimento)
+            e um aviso após o vencimento com o total atualizado e a composição de multa e juros. Cada cobrança recebe no
+            máximo um aviso de cada tipo; o envio é de melhor esforço e sem custo.
+          </p>
+          <Toggle
+            checked={avisosCobrancaAtivos}
+            onChange={setAvisosCobrancaAtivos}
+            label="Enviar lembrete de vencimento e aviso de atraso por push"
+            description="Requer o recebimento de pagamentos ativo e o morador com notificações push habilitadas."
+          />
+          <div className="mt-3 flex flex-wrap items-end gap-3">
+            <Field label="Antecedência do lembrete (dias)" hint="Inteiro de 0 a 15. Com 0, não há lembrete; o aviso de atraso continua.">
+              <input className={inputClass} type="number" min={0} max={15} value={diasAntecedenciaAviso} onChange={(e) => setDiasAntecedenciaAviso(e.target.value)} />
+            </Field>
+            <Button variant="secondary" icon={<Bell size={14} />} disabled={executandoAvisos} onClick={() => void executarAvisosAgora()}>
+              {executandoAvisos ? 'Executando...' : 'Executar avisos agora'}
+            </Button>
+          </div>
+          <p className="mt-2 text-[11px] text-slate-400">O botão acima usa a configuração já salva e registra em cada cobrança o aviso processado.</p>
         </div>
 
         <div className="mt-4 flex flex-wrap items-center gap-3">

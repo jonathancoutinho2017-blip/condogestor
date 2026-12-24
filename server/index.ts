@@ -10,8 +10,9 @@ import path from 'node:path';
 import { accounts, condo, condominios, seed } from '../src/data';
 import { gerarPixPayload } from '../src/pix';
 import { assinaturasDaUnidade } from '../src/notificacoes';
-import type { Charge, ChargeEvento, ChargeItem, Invite, Movement, PixKeyType, Reservation, Role, Setting, Unit } from '../src/types';
+import type { Charge, ChargeAviso, ChargeEvento, ChargeItem, Invite, Movement, PixKeyType, Reservation, Role, Setting, Unit } from '../src/types';
 import { encargosCobranca, fmtBRL, nowTime, todayISO, vencimentoDaCompetencia } from '../src/utils';
+import { planejarAvisosCobranca } from '../src/avisos';
 
 const PORT = Number(process.env.PORT || 3001);
 const SECRET = process.env.JWT_SECRET || 'condogestor-desenvolvimento-troque-em-producao';
@@ -307,6 +308,7 @@ function lerConfig(condoId: string): Setting {
     recebedorNome: '', recebedorDocumento: '', pixTipo: 'aleatoria', pixChave: '',
     cidade: 'Montes Claros', taxaCondominial: 0, diaVencimento: 10,
     multaAtrasoPercentual: 0, jurosAtrasoPercentualMes: 0, carenciaAtrasoDias: 0,
+    avisosCobrancaAtivos: false, diasAntecedenciaAviso: 3,
   };
   return row ? { ...padrao, ...(JSON.parse(row.data) as Setting) } : padrao;
 }
@@ -398,19 +400,85 @@ async function enviarPush(condoId: string, titulo: string, mensagem: string, url
   return enviarPushPara(linhas.map((linha) => linha.subscription), titulo, mensagem, url);
 }
 
-/** Aviso de cobrança/pagamento apenas para os moradores da unidade (melhor esforço, não bloqueia a resposta). */
-function notificarUnidade(condoId: string, unidade: string, titulo: string, mensagem: string) {
+/** Assinaturas push de moradores ativos da unidade (identificador A-203 etc.). */
+function assinaturasDaUnidadeNoBanco(condoId: string, unidade: string) {
   const linhas = db.prepare(`
     SELECT ps.subscription, u.role AS papel, u.unit AS unidade, u.block AS bloco, u.active AS ativo
     FROM push_subscriptions ps JOIN users u ON u.id = ps.user_id
     WHERE ps.condo_id = ?
   `).all(condoId) as { subscription: string; papel: string; unidade: string | null; bloco: string | null; ativo: number }[];
-  const assinaturas = assinaturasDaUnidade(
+  return assinaturasDaUnidade(
     linhas.map((l) => ({ subscription: l.subscription, papel: l.papel, unidade: l.unidade, bloco: l.bloco, ativo: Number(l.ativo) === 1 })),
     unidade,
   );
+}
+
+/** Aviso de cobrança/pagamento apenas para os moradores da unidade (melhor esforço, não bloqueia a resposta). */
+function notificarUnidade(condoId: string, unidade: string, titulo: string, mensagem: string) {
+  const assinaturas = assinaturasDaUnidadeNoBanco(condoId, unidade);
   if (assinaturas.length) void enviarPushPara(assinaturas, titulo, mensagem, '/pagamentos');
 }
+
+interface ResultadoAvisos {
+  total: number;
+  lembretes: number;
+  atrasos: number;
+  destinatarios: number;
+}
+
+/**
+ * Executa a régua de avisos de cobrança por push (lembrete de vencimento e aviso de atraso).
+ * Cada cobrança recebe no máximo um lembrete e um aviso de atraso, registrados em `Charge.avisos`.
+ * O envio é de melhor esforço: sem inscrições push na unidade, o aviso fica marcado com 0 destinatários.
+ */
+async function executarAvisosCobranca(condoId: string, usuario?: { name: string; role: Role }): Promise<ResultadoAvisos> {
+  const vazio: ResultadoAvisos = { total: 0, lembretes: 0, atrasos: 0, destinatarios: 0 };
+  const config = lerConfig(condoId);
+  if (!config.pagamentosAtivos || !config.avisosCobrancaAtivos) return vazio;
+  const charges = lerColecao<Charge>(condoId, 'charges');
+  const planejados = planejarAvisosCobranca(
+    charges,
+    { ativos: true, diasAntecedencia: config.diasAntecedenciaAviso ?? 3 },
+    regrasEncargosDe(config),
+    todayISO(),
+  );
+  if (!planejados.length) return vazio;
+  const porId = new Map(charges.map((c) => [c.id, c]));
+  const resultado: ResultadoAvisos = { ...vazio };
+  for (const aviso of planejados) {
+    const charge = porId.get(aviso.chargeId);
+    if (!charge) continue;
+    const assinaturas = assinaturasDaUnidadeNoBanco(condoId, charge.unidade);
+    const enviados = assinaturas.length ? await enviarPushPara(assinaturas, aviso.titulo, aviso.mensagem, '/pagamentos') : 0;
+    const registro: ChargeAviso = { tipo: aviso.tipo, em: new Date().toISOString(), destinatarios: enviados };
+    const atualizada: Charge = { ...charge, avisos: [...(charge.avisos ?? []), registro] };
+    atualizarRegistro(condoId, 'charges', atualizada);
+    porId.set(charge.id, atualizada);
+    if (aviso.tipo === 'lembrete') resultado.lembretes += 1;
+    else resultado.atrasos += 1;
+    resultado.destinatarios += enviados;
+  }
+  resultado.total = resultado.lembretes + resultado.atrasos;
+  if (resultado.total) {
+    const resumo = `${resultado.lembretes} lembrete(s) · ${resultado.atrasos} aviso(s) de atraso · ${resultado.destinatarios} notificação(ões) push`;
+    if (usuario) addAudit(usuario, condoId, 'Executou avisos de cobrança', resumo);
+    else console.log(`Avisos automáticos de cobrança (${condoId}): ${resumo}`);
+  }
+  return resultado;
+}
+
+const INTERVALO_AVISOS_MS = 6 * 60 * 60 * 1000;
+async function executarAvisosAutomaticos() {
+  for (const c of condominios) {
+    try {
+      await executarAvisosCobranca(c.id);
+    } catch (e) {
+      console.error(`Falha nos avisos automáticos de ${c.id}:`, e);
+    }
+  }
+}
+setTimeout(() => { void executarAvisosAutomaticos(); }, 60_000).unref();
+setInterval(() => { void executarAvisosAutomaticos(); }, INTERVALO_AVISOS_MS).unref();
 
 app.get('/api/health', (_req, res) => res.json({ ok: true, service: 'condogestor-api' }));
 
@@ -962,6 +1030,12 @@ app.put('/api/payments/settings', auth, soAdmin, (req: AuthedRequest, res) => {
   const carenciaAtrasoDias = body.carenciaAtrasoDias === undefined
     ? Number(atual.carenciaAtrasoDias ?? 0)
     : Number(body.carenciaAtrasoDias);
+  const avisosCobrancaAtivos = body.avisosCobrancaAtivos === undefined
+    ? !!atual.avisosCobrancaAtivos
+    : !!body.avisosCobrancaAtivos;
+  const diasAntecedenciaAviso = body.diasAntecedenciaAviso === undefined
+    ? Number(atual.diasAntecedenciaAviso ?? 3)
+    : Number(body.diasAntecedenciaAviso);
   const valores: Record<string, number> = { ...(atual.valores ?? {}) };
   if (body.valores && typeof body.valores === 'object' && !Array.isArray(body.valores)) {
     for (const [area, valor] of Object.entries(body.valores as Record<string, unknown>)) {
@@ -987,6 +1061,9 @@ app.put('/api/payments/settings', auth, soAdmin, (req: AuthedRequest, res) => {
   }
   if (!Number.isInteger(carenciaAtrasoDias) || carenciaAtrasoDias < 0 || carenciaAtrasoDias > 30) {
     return res.status(400).json({ error: 'A carência por atraso deve ser um número inteiro de 0 a 30 dias.' });
+  }
+  if (!Number.isInteger(diasAntecedenciaAviso) || diasAntecedenciaAviso < 0 || diasAntecedenciaAviso > 15) {
+    return res.status(400).json({ error: 'A antecedência dos avisos deve ser um número inteiro de 0 a 15 dias.' });
   }
   let pixChave = '';
   if (pixBruta.trim()) {
@@ -1015,17 +1092,33 @@ app.put('/api/payments/settings', auth, soAdmin, (req: AuthedRequest, res) => {
     multaAtrasoPercentual: Math.round(multaAtrasoPercentual * 100) / 100,
     jurosAtrasoPercentualMes: Math.round(jurosAtrasoPercentualMes * 100) / 100,
     carenciaAtrasoDias,
+    avisosCobrancaAtivos,
+    diasAntecedenciaAviso,
   };
   salvarConfig(condoId, nova);
   const temEncargos = multaAtrasoPercentual > 0 || jurosAtrasoPercentualMes > 0;
+  const detalheAvisos = avisosCobrancaAtivos
+    ? `avisos push: ${diasAntecedenciaAviso === 0 ? 'somente em atraso' : `${diasAntecedenciaAviso} dia(s) de antecedência e atraso`}`
+    : 'sem avisos automáticos';
   addAudit(
     req.user!, condoId, 'Atualizou configuração de pagamentos',
     `${pagamentosAtivos ? 'Recebimento ativo' : 'Recebimento inativo'} · ${recebedorNome || 'sem recebedor'} · Pix ${pixTipo} · taxa ${fmtBRL(nova.taxaCondominial ?? 0)} · vencimento dia ${diaVencimento}`
     + (temEncargos
       ? ` · encargos: multa ${nova.multaAtrasoPercentual}% · juros ${nova.jurosAtrasoPercentualMes}% a.m. · carência ${carenciaAtrasoDias} dia(s)`
-      : ' · sem encargos por atraso'),
+      : ' · sem encargos por atraso')
+    + ` · ${detalheAvisos}`,
   );
   res.json(nova);
+});
+
+app.post('/api/payments/avisos/executar', auth, soAdmin, async (req: AuthedRequest, res) => {
+  const condoId = req.condoId ?? req.user!.condoId;
+  try {
+    const resultado = await executarAvisosCobranca(condoId, req.user);
+    res.json({ ok: true, ...resultado });
+  } catch (e) {
+    res.status(500).json({ error: e instanceof Error ? e.message : 'Não foi possível executar os avisos.' });
+  }
 });
 
 app.post('/api/payments/charges/generate', auth, (req: AuthedRequest, res) => {

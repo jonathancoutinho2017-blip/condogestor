@@ -205,6 +205,8 @@ export const seed: AppState = {
       multaAtrasoPercentual: 0,
       jurosAtrasoPercentualMes: 0,
       carenciaAtrasoDias: 0,
+      avisosCobrancaAtivos: false,
+      diasAntecedenciaAviso: 3,
     },
   ],
   charges: [],

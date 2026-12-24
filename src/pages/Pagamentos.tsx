@@ -826,6 +826,19 @@ export function PagamentosPage() {
                     <span className="font-semibold text-slate-500">Observação:</span> {detalheTarget.observacao}
                   </p>
                 )}
+                {detalheTarget.avisos && detalheTarget.avisos.length > 0 && (
+                  <div className="mt-3 rounded-lg bg-white px-3 py-2 text-[11px] text-slate-600">
+                    <p className="font-semibold text-slate-500">Avisos automáticos por push</p>
+                    <ul className="mt-1 space-y-0.5">
+                      {detalheTarget.avisos.map((aviso, i) => (
+                        <li key={`${detalheTarget.id}-aviso-${i}`} className="flex items-start justify-between gap-3">
+                          <span>• {aviso.tipo === 'lembrete' ? 'Lembrete de vencimento' : 'Aviso de atraso'} · {fmtDataHora(aviso.em)}</span>
+                          <span className="shrink-0 font-semibold">{aviso.destinatarios} destinatário(s)</span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
               </div>
 
               <div>
