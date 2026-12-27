@@ -8,7 +8,7 @@ import {
 import { accounts, condo, condominios } from '../data';
 import { useApp } from '../store';
 import type { PixKeyType, Role, User } from '../types';
-import { Badge, Button, Card, Field, Modal, PageHeader, QRCode, SectionTitle, StatCard, inputClass } from '../ui';
+import { Badge, Button, Card, Field, Modal, PageHeader, QRCode, SectionTitle, StatCard, Toggle, inputClass } from '../ui';
 import { fmtDate, fmtShort } from '../utils';
 
 const ROLE_LABEL: Record<Role, string> = {
@@ -18,27 +18,6 @@ const ROLE_LABEL: Record<Role, string> = {
   prestador: 'Prestador',
   admin: 'Superusuário',
 };
-
-function Toggle({ checked, onChange, label, description }: { checked: boolean; onChange: (value: boolean) => void; label: string; description?: string }) {
-  return (
-    <div className="flex items-center justify-between gap-4 border-b border-slate-100 py-2.5 last:border-0">
-      <div className="min-w-0">
-        <p className="text-sm font-semibold text-slate-700">{label}</p>
-        {description && <p className="text-[11px] text-slate-400">{description}</p>}
-      </div>
-      <button
-        type="button"
-        role="switch"
-        aria-checked={checked}
-        aria-label={label}
-        onClick={() => onChange(!checked)}
-        className={`relative h-6 w-11 shrink-0 rounded-full transition ${checked ? 'bg-brand-600' : 'bg-slate-300'}`}
-      >
-        <span className={`absolute top-0.5 h-5 w-5 rounded-full bg-white shadow transition-all ${checked ? 'left-[22px]' : 'left-0.5'}`} />
-      </button>
-    </div>
-  );
-}
 
 /* -------------------------------------------------------------------------- */
 /* Admin                                                                       */
@@ -710,7 +689,6 @@ export function ConfiguracoesPage() {
   const [confirmarSenha, setConfirmarSenha] = useState('');
   const [nome, setNome] = useState(condo.nome);
   const [endereco, setEndereco] = useState(condo.endereco);
-  const [push, setPush] = useState(true);
   const [email, setEmail] = useState(true);
   const [temaEscuro, setTemaEscuro] = useState(false);
   const [idioma, setIdioma] = useState('PT-BR');
@@ -748,7 +726,7 @@ export function ConfiguracoesPage() {
 
         <Card className="p-4">
           <SectionTitle title="Notificações" />
-          <Toggle checked={pushEnabled} onChange={async (v) => { if (v) await subscribePush(); else await unsubscribePush(); }} label="Notificações push" description="Avisos de comunicados e emergências no dispositivo." />
+          <Toggle checked={pushEnabled} onChange={async (v) => { if (v) await subscribePush(); else await unsubscribePush(); }} label="Notificações push" description="Comunicados, emergências, encomendas, reservas, ocorrências e cobranças no dispositivo." />
           {pushEnabled && <Button size="sm" variant="secondary" className="my-2" onClick={sendTestPush}>Enviar notificação de teste</Button>}
           <Toggle checked={email} onChange={setEmail} label="Notificações por e-mail" description="Resumos diários e comunicados importantes." />
           <div className="mt-4 rounded-xl bg-slate-50 p-3 text-xs text-slate-500">
@@ -800,7 +778,7 @@ export function ConfiguracoesPage() {
             </Field>
           </div>
           <div className="mt-4 flex flex-wrap gap-2">
-            <Badge tone="green"><Bell size={12} /> Push {push ? 'ativo' : 'inativo'}</Badge>
+            <Badge tone={pushEnabled ? 'green' : 'slate'}><Bell size={12} /> Push {pushEnabled ? 'ativo' : 'inativo'}</Badge>
             <Badge tone="blue"><WifiOff size={12} /> Offline {modoOffline ? 'ativo' : 'inativo'}</Badge>
             <Badge tone="amber"><Timer size={12} /> {tentativasQr || '—'} tentativas</Badge>
           </div>

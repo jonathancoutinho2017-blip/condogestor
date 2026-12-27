@@ -216,6 +216,20 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     })();
   }, []);
 
+  // Restaura o estado do toggle de push a partir da inscrição do usuário no condomínio ativo.
+  useEffect(() => {
+    const userId = state.session?.userId;
+    if (!userId || !getToken()) {
+      setPushEnabled(false);
+      return;
+    }
+    let ativo = true;
+    void api<{ inscrito: boolean }>('/push/status')
+      .then((res) => { if (ativo) setPushEnabled(!!res.inscrito); })
+      .catch(() => { /* mantém o estado atual se a consulta falhar */ });
+    return () => { ativo = false; };
+  }, [state.session?.userId, activeCondoId]);
+
   const setActiveCondo = useCallback(async (id: string) => {
     if (getActiveCondo() === id) return;
     localStorage.setItem(CONDO_KEY, id);

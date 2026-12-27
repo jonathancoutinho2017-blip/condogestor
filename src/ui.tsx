@@ -188,6 +188,27 @@ export function Row({ icon, title, subtitle, right, onClick }: { icon?: ReactNod
   );
 }
 
+export function Toggle({ checked, onChange, label, description }: { checked: boolean; onChange: (value: boolean) => void; label: string; description?: string }) {
+  return (
+    <div className="flex items-center justify-between gap-4 border-b border-slate-100 py-2.5 last:border-0">
+      <div className="min-w-0">
+        <p className="text-sm font-semibold text-slate-700">{label}</p>
+        {description && <p className="text-[11px] text-slate-400">{description}</p>}
+      </div>
+      <button
+        type="button"
+        role="switch"
+        aria-checked={checked}
+        aria-label={label}
+        onClick={() => onChange(!checked)}
+        className={`relative h-6 w-11 shrink-0 rounded-full transition ${checked ? 'bg-brand-600' : 'bg-slate-300'}`}
+      >
+        <span className={`absolute top-0.5 h-5 w-5 rounded-full bg-white shadow transition-all ${checked ? 'left-[22px]' : 'left-0.5'}`} />
+      </button>
+    </div>
+  );
+}
+
 export function BarChart({ data, height = 120 }: { data: { label: string; value: number; color?: string }[]; height?: number }) {
   const max = Math.max(...data.map((d) => d.value), 1);
   return (

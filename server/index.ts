@@ -9,7 +9,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { accounts, condo, condominios, seed } from '../src/data';
 import { gerarPixPayload } from '../src/pix';
-import { assinaturasDaUnidade } from '../src/notificacoes';
+import { assinaturasDoPublico, planejarNotificacoesRotina, type EntradaPlanejamentoNotificacoes, type NotificacaoRotina } from '../src/notificacoes';
 import { TAMANHO_MAX_ANEXO, anexoVisivelPara, podeEnviarAnexo, tamanhoEmBytes, validarAnexo } from '../src/anexos';
 import type { Attachment, Charge, ChargeAviso, ChargeEvento, ChargeItem, ChatMessage, Doc, Invite, Movement, PixKeyType, Reservation, Role, Setting, Unit } from '../src/types';
 import { encargosCobranca, fmtBRL, nowTime, todayISO, vencimentoDaCompetencia } from '../src/utils';
@@ -401,23 +401,38 @@ async function enviarPush(condoId: string, titulo: string, mensagem: string, url
   return enviarPushPara(linhas.map((linha) => linha.subscription), titulo, mensagem, url);
 }
 
-/** Assinaturas push de moradores ativos da unidade (identificador A-203 etc.). */
-function assinaturasDaUnidadeNoBanco(condoId: string, unidade: string) {
+/** Assinaturas push do condomínio com o perfil e a unidade do usuário inscrito. */
+function assinaturasDoCondoNoBanco(condoId: string) {
   const linhas = db.prepare(`
-    SELECT ps.subscription, u.role AS papel, u.unit AS unidade, u.block AS bloco, u.active AS ativo
+    SELECT ps.subscription, ps.user_id AS usuarioId, u.role AS papel, u.unit AS unidade, u.block AS bloco, u.active AS ativo
     FROM push_subscriptions ps JOIN users u ON u.id = ps.user_id
     WHERE ps.condo_id = ?
-  `).all(condoId) as { subscription: string; papel: string; unidade: string | null; bloco: string | null; ativo: number }[];
-  return assinaturasDaUnidade(
-    linhas.map((l) => ({ subscription: l.subscription, papel: l.papel, unidade: l.unidade, bloco: l.bloco, ativo: Number(l.ativo) === 1 })),
-    unidade,
-  );
+  `).all(condoId) as { subscription: string; usuarioId: string; papel: string; unidade: string | null; bloco: string | null; ativo: number }[];
+  return linhas.map((l) => ({
+    subscription: l.subscription, usuarioId: l.usuarioId, papel: l.papel,
+    unidade: l.unidade, bloco: l.bloco, ativo: Number(l.ativo) === 1,
+  }));
 }
 
 /** Aviso de cobrança/pagamento apenas para os moradores da unidade (melhor esforço, não bloqueia a resposta). */
 function notificarUnidade(condoId: string, unidade: string, titulo: string, mensagem: string) {
-  const assinaturas = assinaturasDaUnidadeNoBanco(condoId, unidade);
+  const assinaturas = assinaturasDoPublico(assinaturasDoCondoNoBanco(condoId), { tipo: 'unidade', unidade });
   if (assinaturas.length) void enviarPushPara(assinaturas, titulo, mensagem, '/pagamentos');
+}
+
+/** Envia uma notificação de rotina para o público planejado, excluindo quem praticou a ação. */
+function notificarRotina(condoId: string, notificacao: NotificacaoRotina, excetoUsuarioId: string) {
+  const assinaturas = assinaturasDoPublico(assinaturasDoCondoNoBanco(condoId), notificacao.publico, excetoUsuarioId);
+  if (assinaturas.length) void enviarPushPara(assinaturas, notificacao.titulo, notificacao.mensagem, notificacao.url);
+}
+
+/** Dispara as notificações de rotina (encomendas, reservas e ocorrências) de um create/update. */
+function notificarEventoDeRotina(
+  condoId: string,
+  entrada: EntradaPlanejamentoNotificacoes & { atorId: string },
+) {
+  const notificacoes = planejarNotificacoesRotina(entrada);
+  for (const notificacao of notificacoes) notificarRotina(condoId, notificacao, entrada.atorId);
 }
 
 interface ResultadoAvisos {
@@ -449,7 +464,7 @@ async function executarAvisosCobranca(condoId: string, usuario?: { name: string;
   for (const aviso of planejados) {
     const charge = porId.get(aviso.chargeId);
     if (!charge) continue;
-    const assinaturas = assinaturasDaUnidadeNoBanco(condoId, charge.unidade);
+    const assinaturas = assinaturasDoPublico(assinaturasDoCondoNoBanco(condoId), { tipo: 'unidade', unidade: charge.unidade });
     const enviados = assinaturas.length ? await enviarPushPara(assinaturas, aviso.titulo, aviso.mensagem, '/pagamentos') : 0;
     const registro: ChargeAviso = { tipo: aviso.tipo, em: new Date().toISOString(), destinatarios: enviados };
     const atualizada: Charge = { ...charge, avisos: [...(charge.avisos ?? []), registro] };
@@ -751,6 +766,7 @@ app.patch('/api/users/:id', auth, soAdmin, (req: AuthedRequest, res) => {
 app.delete('/api/users/:id', auth, soAdmin, (req: AuthedRequest, res) => {
   const id = String(req.params.id);
   if (id === req.user!.id) return res.status(400).json({ error: 'Você não pode excluir sua própria conta.' });
+  db.prepare('DELETE FROM push_subscriptions WHERE user_id = ?').run(id);
   db.prepare('DELETE FROM users WHERE id = ?').run(id);
   addAudit(req.user!, req.condoId ?? req.user!.condoId, 'Excluiu conta de usuário', id);
   res.status(204).end();
@@ -964,6 +980,12 @@ app.post('/api/push/subscribe', auth, (req: AuthedRequest, res) => {
 app.post('/api/push/unsubscribe', auth, (req: AuthedRequest, res) => {
   db.prepare('DELETE FROM push_subscriptions WHERE user_id = ? AND condo_id = ?').run(req.user!.id, req.condoId ?? req.user!.condoId);
   res.json({ ok: true });
+});
+
+app.get('/api/push/status', auth, (req: AuthedRequest, res) => {
+  const inscrito = db.prepare('SELECT 1 AS ok FROM push_subscriptions WHERE user_id = ? AND condo_id = ?')
+    .get(req.user!.id, req.condoId ?? req.user!.condoId);
+  res.json({ inscrito: !!inscrito });
 });
 
 app.post('/api/push/test', auth, async (req: AuthedRequest, res) => {
@@ -1407,18 +1429,23 @@ app.post('/api/:collection', auth, (req: AuthedRequest, res) => {
     const erroAnexo = validarAnexo(anexo.entidade, anexo);
     if (erroAnexo) return res.status(400).json({ error: erroAnexo });
   }
+  const condoId = req.condoId ?? req.user!.condoId;
   db.prepare('INSERT OR REPLACE INTO records (collection, id, condo_id, data) VALUES (?, ?, ?, ?)')
-    .run(collection, item.id, req.condoId ?? req.user!.condoId, JSON.stringify(item));
-  addAudit(req.user!, req.condoId ?? req.user!.condoId,`Incluiu registro em ${collection}`, item.id);
+    .run(collection, item.id, condoId, JSON.stringify(item));
+  addAudit(req.user!, condoId,`Incluiu registro em ${collection}`, item.id);
   if (collection === 'notices' || collection === 'emergencies') {
     const dados = item as unknown as { titulo?: string; corpo?: string; descricao?: string };
     void enviarPush(
-      req.condoId ?? req.user!.condoId,
+      condoId,
       collection === 'emergencies' ? `Emergência: ${dados.titulo ?? 'Alerta'}` : dados.titulo ?? 'Novo comunicado',
       dados.corpo ?? dados.descricao ?? '',
       collection === 'emergencies' ? '/emergencias' : '/comunicados',
     );
   }
+  notificarEventoDeRotina(condoId, {
+    colecao: collection, acao: 'criar', atorId: req.user!.id, atorPapel: req.user!.role,
+    depois: item as unknown as Record<string, unknown>,
+  });
   res.status(201).json(item);
 });
 
@@ -1436,9 +1463,13 @@ app.patch('/api/:collection/:id', auth, (req: AuthedRequest, res) => {
     return res.status(400).json({ error: 'As configurações são alteradas pela tela de administração.' });
   }
   const updated = { ...existing, ...patch, id };
+  const condoId = req.condoId ?? req.user!.condoId;
   db.prepare('UPDATE records SET data = ? WHERE condo_id = ? AND collection = ? AND id = ?')
-    .run(JSON.stringify(updated), req.condoId ?? req.user!.condoId, collection, id);
-  addAudit(req.user!, req.condoId ?? req.user!.condoId,`Alterou registro em ${collection}`, id);
+    .run(JSON.stringify(updated), condoId, collection, id);
+  addAudit(req.user!, condoId,`Alterou registro em ${collection}`, id);
+  notificarEventoDeRotina(condoId, {
+    colecao: collection, acao: 'alterar', atorId: req.user!.id, atorPapel: req.user!.role, antes: existing, depois: updated,
+  });
   res.json(updated);
 });
 

@@ -1,4 +1,9 @@
-const CACHE = 'condogestor-v2';
+const CACHE = 'condogestor-v3';
+function urlDaNotificacao(url) {
+  if (typeof url !== 'string' || !url || url === '/') return '/';
+  if (url.startsWith('/') && !url.startsWith('/#')) return '/#' + url;
+  return url;
+}
 self.addEventListener('push', (event) => {
   let data = { title: 'CondoGestor', body: 'Você tem uma nova notificação.', url: '/' };
   try { if (event.data) data = { ...data, ...event.data.json() }; } catch (_) { /* payload inválido */ }
@@ -11,7 +16,7 @@ self.addEventListener('push', (event) => {
 });
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
-  const url = event.notification.data?.url || '/';
+  const url = urlDaNotificacao(event.notification.data?.url || '/');
   event.waitUntil(self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clients) => {
     const existente = clients.find((c) => new URL(c.url).origin === self.location.origin);
     if (existente) return existente.navigate(url).then(() => existente.focus());
