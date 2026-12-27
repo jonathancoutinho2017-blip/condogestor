@@ -10,7 +10,8 @@ import path from 'node:path';
 import { accounts, condo, condominios, seed } from '../src/data';
 import { gerarPixPayload } from '../src/pix';
 import { assinaturasDaUnidade } from '../src/notificacoes';
-import type { Charge, ChargeAviso, ChargeEvento, ChargeItem, Invite, Movement, PixKeyType, Reservation, Role, Setting, Unit } from '../src/types';
+import { TAMANHO_MAX_ANEXO, anexoVisivelPara, podeEnviarAnexo, tamanhoEmBytes, validarAnexo } from '../src/anexos';
+import type { Attachment, Charge, ChargeAviso, ChargeEvento, ChargeItem, ChatMessage, Doc, Invite, Movement, PixKeyType, Reservation, Role, Setting, Unit } from '../src/types';
 import { encargosCobranca, fmtBRL, nowTime, todayISO, vencimentoDaCompetencia } from '../src/utils';
 import { planejarAvisosCobranca } from '../src/avisos';
 
@@ -660,6 +661,11 @@ app.get('/api/state', auth, (req: AuthedRequest, res) => {
     if (user.role === 'morador') result.charges = charges.filter((c) => c.unidade === unidadeDoUsuario(user));
     else if (!ehGestor(user)) result.charges = [];
   }
+  const docs = (result.docs as Doc[] | undefined) ?? [];
+  const messages = (result.messages as ChatMessage[] | undefined) ?? [];
+  result.attachments = ((result.attachments as Attachment[] | undefined) ?? [])
+    .filter((a) => anexoVisivelPara({ role: user.role, id: user.id, name: user.name }, a, docs, messages));
+  result.docs = docs.filter((d) => Array.isArray(d.acesso) && d.acesso.includes(user.role));
   const auditRows = db.prepare('SELECT * FROM audit WHERE condo_id = ? ORDER BY date DESC, time DESC LIMIT 200').all(req.condoId ?? user.condoId) as Record<string, string>[];
   result.audit = MANAGERS.includes(user.role)
     ? auditRows.map((a) => ({ id: a.id, acao: a.action, usuario: a.user_name, papel: a.role, detalhe: a.detail ?? undefined, data: a.date, hora: a.time }))
@@ -1391,13 +1397,15 @@ app.post('/api/:collection', auth, (req: AuthedRequest, res) => {
     reserva.pagamentoStatus = Number(reserva.valor) > 0 ? 'pendente' : 'nao_cobrado';
   }
   if (collection === 'attachments') {
-    const anexo = item as unknown as { mime?: string; dataUrl?: string };
-    if (!anexo.mime?.startsWith('image/') || !anexo.dataUrl?.startsWith('data:image/')) {
-      return res.status(400).json({ error: 'Anexo inválido. Envie uma imagem.' });
+    const anexo = item as unknown as Attachment;
+    if (!podeEnviarAnexo(anexo.entidade, req.user!.role)) {
+      return res.status(403).json({ error: 'Seu perfil não pode enviar anexos para este destino.' });
     }
-    if (anexo.dataUrl.length > 5 * 1024 * 1024) {
-      return res.status(413).json({ error: 'Imagem muito grande. Limite de 5 MB.' });
+    if (typeof anexo.dataUrl === 'string' && tamanhoEmBytes(anexo.dataUrl) > TAMANHO_MAX_ANEXO) {
+      return res.status(413).json({ error: 'Arquivo muito grande. Limite de 5 MB.' });
     }
+    const erroAnexo = validarAnexo(anexo.entidade, anexo);
+    if (erroAnexo) return res.status(400).json({ error: erroAnexo });
   }
   db.prepare('INSERT OR REPLACE INTO records (collection, id, condo_id, data) VALUES (?, ?, ?, ?)')
     .run(collection, item.id, req.condoId ?? req.user!.condoId, JSON.stringify(item));

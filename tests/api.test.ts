@@ -253,3 +253,121 @@ test('LGPD: titular exporta os próprios dados e solicita exclusão', async () =
   const bloqueado = await pedir('/auth/login', { method: 'POST', corpo: { email, password: '123456' } });
   assert.equal(bloqueado.status, 401);
 });
+
+const dataUrlTeste = (mime: string, conteudo: string) => `data:${mime};base64,${Buffer.from(conteudo).toString('base64')}`;
+
+test('documentos com arquivo real respeitam perfis, validação e conteúdo', async () => {
+  const admin = await login('admin@condogestor.com.br');
+  const sindico = await login('sindico@condominio.com.br');
+  const morador = await login('carlos@email.com');
+  const prestador = await login('ricardo@eletricaluz.com.br');
+
+  const doc = {
+    id: 'doc-anexo-teste', nome: 'Contrato de teste.pdf', categoria: 'Contratos', versao: 'v1.0',
+    atualizado: '2026-12-27', tamanho: '20 B', acesso: ['sindico', 'admin'],
+    anexoId: 'anexo-doc-teste', mime: 'application/pdf',
+  };
+  assert.equal((await pedir('/docs', { method: 'POST', token: sindico, corpo: doc })).status, 201);
+
+  const conteudo = '%PDF-1.4 contrato de teste';
+  const anexo = {
+    id: 'anexo-doc-teste', entidade: 'docs', registroId: doc.id, nome: 'Contrato de teste.pdf',
+    mime: 'application/pdf', dataUrl: dataUrlTeste('application/pdf', conteudo), criadoEm: '2026-12-27 10:00',
+  };
+  assert.equal((await pedir('/attachments', { method: 'POST', token: sindico, corpo: anexo })).status, 201);
+
+  type Estado = { docs: { id: string }[]; attachments: { id: string; dataUrl: string }[] };
+  const estadoSindico = (await pedir('/state', { token: sindico })).corpo as Estado;
+  assert.ok(estadoSindico.docs.some((d) => d.id === doc.id));
+  assert.equal(estadoSindico.attachments.find((a) => a.id === anexo.id)?.dataUrl, anexo.dataUrl);
+  const estadoAdmin = (await pedir('/state', { token: admin })).corpo as Estado;
+  assert.ok(estadoAdmin.docs.some((d) => d.id === doc.id));
+  assert.ok(estadoAdmin.attachments.some((a) => a.id === anexo.id));
+  const estadoMorador = (await pedir('/state', { token: morador })).corpo as Estado;
+  assert.ok(!estadoMorador.docs.some((d) => d.id === doc.id));
+  assert.ok(!estadoMorador.attachments.some((a) => a.id === anexo.id));
+  const estadoPrestador = (await pedir('/state', { token: prestador })).corpo as Estado;
+  assert.ok(!estadoPrestador.docs.some((d) => d.id === doc.id));
+  assert.ok(!estadoPrestador.attachments.some((a) => a.id === anexo.id));
+
+  // Perfis sem permissão não enviam documentos nem anexos em destinos restritos.
+  assert.equal((await pedir('/attachments', { method: 'POST', token: morador, corpo: { ...anexo, id: 'anexo-negado-morador' } })).status, 403);
+  assert.equal((await pedir('/attachments', { method: 'POST', token: prestador, corpo: { ...anexo, id: 'anexo-negado-prestador' } })).status, 403);
+  assert.equal((await pedir('/attachments', {
+    method: 'POST', token: sindico, corpo: { ...anexo, id: 'anexo-destino-invalido', entidade: 'settings' },
+  })).status, 403);
+
+  // Validações de tipo, prefixo do data URL e tamanho máximo no servidor.
+  assert.equal((await pedir('/attachments', {
+    method: 'POST', token: sindico,
+    corpo: { ...anexo, id: 'anexo-tipo-invalido', mime: 'application/x-msdownload', dataUrl: dataUrlTeste('application/x-msdownload', 'MZ') },
+  })).status, 400);
+  assert.equal((await pedir('/attachments', {
+    method: 'POST', token: sindico,
+    corpo: { ...anexo, id: 'anexo-prefixo-invalido', dataUrl: 'data:text/html;base64,PHNjcmlwdD4=' },
+  })).status, 400);
+  assert.equal((await pedir('/attachments', {
+    method: 'POST', token: sindico,
+    corpo: { ...anexo, id: 'anexo-grande', dataUrl: dataUrlTeste('application/pdf', 'x'.repeat(5 * 1024 * 1024 + 10)) },
+  })).status, 413);
+
+  const estadoFinal = (await pedir('/state', { token: sindico })).corpo as Estado;
+  assert.ok(!estadoFinal.attachments.some((a) => ['anexo-negado-morador', 'anexo-tipo-invalido', 'anexo-prefixo-invalido', 'anexo-grande'].includes(a.id)));
+});
+
+test('anexos de mensagens e assinaturas ficam restritos a participantes e perfis', async () => {
+  const admin = await login('admin@condogestor.com.br');
+  const sindico = await login('sindico@condominio.com.br');
+  const morador = await login('carlos@email.com');
+  const outroMorador = await login('juliana@email.com');
+  const porteiro = await login('porteiro@condominio.com.br');
+  const prestador = await login('ricardo@eletricaluz.com.br');
+
+  const msg = {
+    id: 'msg-anexo-teste', de: 'Carlos Oliveira', para: 'u-sindico', texto: 'Segue o comprovante',
+    anexo: 'comprovante.txt', anexoId: 'anexo-msg-teste', data: '2026-12-27', hora: '10:00',
+    grupo: 'Síndico', lida: false,
+  };
+  const anexoMsg = {
+    id: 'anexo-msg-teste', entidade: 'messages', registroId: msg.id, nome: 'comprovante.txt',
+    mime: 'text/plain', dataUrl: dataUrlTeste('text/plain', 'comprovante de teste'), criadoEm: '2026-12-27 10:00',
+  };
+  assert.equal((await pedir('/attachments', { method: 'POST', token: morador, corpo: anexoMsg })).status, 201);
+  assert.equal((await pedir('/messages', { method: 'POST', token: morador, corpo: msg })).status, 201);
+
+  type Estado = { attachments: { id: string }[] };
+  for (const token of [morador, sindico, admin]) {
+    const estado = (await pedir('/state', { token })).corpo as Estado;
+    assert.ok(estado.attachments.some((a) => a.id === anexoMsg.id), 'participante deveria receber o anexo da mensagem');
+  }
+  for (const token of [outroMorador, porteiro, prestador]) {
+    const estado = (await pedir('/state', { token })).corpo as Estado;
+    assert.ok(!estado.attachments.some((a) => a.id === anexoMsg.id), 'não participante não deveria receber o anexo da mensagem');
+  }
+  assert.equal((await pedir('/attachments', {
+    method: 'POST', token: prestador, corpo: { ...anexoMsg, id: 'anexo-msg-prestador', registroId: 'msg-x' },
+  })).status, 403);
+
+  // Assinatura de encomenda: portaria/gestão enxergam; morador não vê nem envia.
+  const assinatura = {
+    id: 'anexo-assinatura-teste', entidade: 'packages', registroId: 'pk1', nome: 'Assinatura · Carlos Oliveira',
+    mime: 'image/png', dataUrl: dataUrlTeste('image/png', 'png-fake'), criadoEm: '2026-12-27 10:10',
+  };
+  assert.equal((await pedir('/attachments', { method: 'POST', token: porteiro, corpo: assinatura })).status, 201);
+  assert.ok(((await pedir('/state', { token: porteiro })).corpo as Estado).attachments.some((a) => a.id === assinatura.id));
+  assert.ok(((await pedir('/state', { token: sindico })).corpo as Estado).attachments.some((a) => a.id === assinatura.id));
+  assert.ok(!((await pedir('/state', { token: morador })).corpo as Estado).attachments.some((a) => a.id === assinatura.id));
+  assert.equal((await pedir('/attachments', {
+    method: 'POST', token: morador, corpo: { ...assinatura, id: 'anexo-assinatura-negada' },
+  })).status, 403);
+
+  // Foto de ocorrência continua aceita para morador e visível aos perfis operacionais; prestador não recebe.
+  const foto = {
+    id: 'anexo-foto-teste', entidade: 'occurrences', registroId: 'oc-anexo-teste', nome: 'vazamento.png',
+    mime: 'image/png', dataUrl: dataUrlTeste('image/png', 'png-fake'), criadoEm: '2026-12-27 10:20',
+  };
+  assert.equal((await pedir('/attachments', { method: 'POST', token: morador, corpo: foto })).status, 201);
+  assert.ok(((await pedir('/state', { token: porteiro })).corpo as Estado).attachments.some((a) => a.id === foto.id));
+  assert.ok(((await pedir('/state', { token: morador })).corpo as Estado).attachments.some((a) => a.id === foto.id));
+  assert.ok(!((await pedir('/state', { token: prestador })).corpo as Estado).attachments.some((a) => a.id === foto.id));
+});

@@ -32,7 +32,10 @@ export interface ChatMessage {
   hora: string;
   grupo?: string;
   lida: boolean;
+  /** Nome exibido do arquivo anexado (mantido por compatibilidade). */
   anexo?: string;
+  /** Identificador do anexo real na coleção `attachments`. */
+  anexoId?: string;
 }
 
 export interface PollOption { id: string; texto: string; }
@@ -276,6 +279,9 @@ export interface Doc {
   atualizado: string;
   tamanho: string;
   acesso: Role[];
+  /** Identificador do arquivo real na coleção `attachments` (documentos de exemplo não têm). */
+  anexoId?: string;
+  mime?: string;
 }
 
 export interface Expense {

@@ -1,15 +1,18 @@
 import { useMemo, useState } from 'react';
 import {
   Building2, CalendarDays, Car, ClipboardList, Download, Eye, FileText, Mail, Phone,
-  Plane, Plus, Search, Shield, UserCheck, UserX, Users,
+  Plane, Plus, Search, Shield, Upload, UserCheck, UserX, Users,
 } from 'lucide-react';
 import { useApp } from '../store';
+import {
+  TAMANHO_MAX_ANEXO, extensaoDoArquivo, formatarTamanho, mimePermitidoPara, tamanhoEmBytes,
+} from '../anexos';
 import type { Doc, Employee, Resident, Role, Unit } from '../types';
 import {
   Avatar, Badge, Button, Card, Empty, Field, Modal, PageHeader, Row, SectionTitle,
   StatCard, Tabs, inputClass, type Tone,
 } from '../ui';
-import { fmtDate, uid } from '../utils';
+import { fmtDate, todayISO, uid } from '../utils';
 
 const TODAS_ROLES: Role[] = ['sindico', 'morador', 'porteiro', 'prestador', 'admin'];
 const ROLE_LABEL: Record<Role, string> = {
@@ -555,7 +558,7 @@ export function FuncionariosPage() {
 /* -------------------------------------------------------------------------- */
 
 export function DocumentosPage() {
-  const { state, session, add, log, notify } = useApp();
+  const { state, session, add, log, notify, uploadAnexo } = useApp();
   const role = session?.role;
   const canEdit = role === 'sindico' || role === 'admin';
 
@@ -563,7 +566,8 @@ export function DocumentosPage() {
   const [busca, setBusca] = useState('');
   const [selecionado, setSelecionado] = useState<Doc | null>(null);
   const [openUpload, setOpenUpload] = useState(false);
-  const [form, setForm] = useState({ nome: '', categoria: 'Institucional', versao: 'v1.0', tamanho: '' });
+  const [enviando, setEnviando] = useState(false);
+  const [form, setForm] = useState<{ nome: string; categoria: string; versao: string; arquivo: File | null }>({ nome: '', categoria: 'Institucional', versao: 'v1.0', arquivo: null });
   const [acesso, setAcesso] = useState<Role[]>(['sindico', 'admin']);
 
   const visiveis = useMemo(
@@ -581,16 +585,49 @@ export function DocumentosPage() {
       .sort((a, b) => b.atualizado.localeCompare(a.atualizado));
   }, [visiveis, categoria, busca]);
 
+  const anexoDoDoc = (doc: Doc) => (doc.anexoId ? state.attachments.find((a) => a.id === doc.anexoId) : undefined);
+
   const baixar = (doc: Doc) => {
-    log('Baixou documento', doc.nome);
-    notify(`Download de "${doc.nome}" iniciado (simulação).`, 'info');
+    const anexo = anexoDoDoc(doc);
+    if (!anexo) {
+      notify('Documento de exemplo sem arquivo anexado. Envie um novo documento com arquivo para baixar.', 'info');
+      return;
+    }
+    const link = document.createElement('a');
+    link.href = anexo.dataUrl;
+    link.download = anexo.nome;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    log('Baixou documento', `${doc.nome} · ${anexo.nome}`);
+    notify(`Download de "${doc.nome}" iniciado.`);
   };
 
   const alternarAcesso = (r: Role) => {
     setAcesso((prev) => (prev.includes(r) ? prev.filter((x) => x !== r) : [...prev, r]));
   };
 
-  const salvar = () => {
+  const selecionarArquivo = (arquivo: File | null) => {
+    if (!arquivo) {
+      setForm((f) => ({ ...f, arquivo: null }));
+      return;
+    }
+    if (arquivo.size > TAMANHO_MAX_ANEXO) {
+      notify(`"${arquivo.name}" passa de 5 MB. Escolha um arquivo menor.`, 'error');
+      return;
+    }
+    if (!mimePermitidoPara('docs', arquivo.type)) {
+      notify('Tipo de arquivo não permitido. Envie PDF, imagem, texto ou documento do Office.', 'error');
+      return;
+    }
+    setForm((f) => ({
+      ...f,
+      arquivo,
+      nome: f.nome.trim() ? f.nome : arquivo.name.replace(/\.[^.]+$/, ''),
+    }));
+  };
+
+  const salvar = async () => {
     const nome = form.nome.trim();
     if (!nome) {
       notify('Informe o nome do documento.', 'error');
@@ -600,20 +637,35 @@ export function DocumentosPage() {
       notify('Selecione ao menos um perfil com acesso.', 'error');
       return;
     }
+    if (!form.arquivo) {
+      notify('Selecione o arquivo que será anexado ao documento.', 'error');
+      return;
+    }
+    setEnviando(true);
+    const docId = uid();
+    const anexoId = uid();
+    const anexo = await uploadAnexo('docs', docId, form.arquivo, anexoId);
+    if (!anexo) {
+      setEnviando(false);
+      return;
+    }
     const doc: Doc = {
-      id: uid(),
+      id: docId,
       nome,
       categoria: form.categoria.trim() || 'Institucional',
       versao: form.versao.trim() || 'v1.0',
-      atualizado: new Date().toISOString().slice(0, 10),
-      tamanho: form.tamanho.trim() || '—',
+      atualizado: todayISO(),
+      tamanho: formatarTamanho(tamanhoEmBytes(anexo.dataUrl)),
       acesso,
+      anexoId: anexo.id,
+      mime: anexo.mime,
     };
     add('docs', doc);
-    log('Enviou novo documento', `${doc.nome} · ${doc.categoria}`);
+    log('Enviou novo documento', `${doc.nome} · ${doc.categoria} · ${doc.tamanho}`);
     notify('Documento enviado para a biblioteca.');
     setOpenUpload(false);
-    setForm({ nome: '', categoria: 'Institucional', versao: 'v1.0', tamanho: '' });
+    setEnviando(false);
+    setForm({ nome: '', categoria: 'Institucional', versao: 'v1.0', arquivo: null });
     setAcesso(['sindico', 'admin']);
   };
 
@@ -622,7 +674,7 @@ export function DocumentosPage() {
       <PageHeader
         eyebrow="Gestão documental"
         title="Documentos"
-        subtitle="Biblioteca compartilhada por categoria, versão e nível de acesso."
+        subtitle="Biblioteca com arquivos reais, categoria, versão e nível de acesso."
         action={canEdit ? <Button icon={<Plus size={16} />} onClick={() => setOpenUpload(true)}>Enviar documento</Button> : undefined}
       />
 
@@ -657,29 +709,35 @@ export function DocumentosPage() {
           <Empty icon={<FileText size={22} />} title="Nenhum documento disponível" text="Não há arquivos para este perfil ou filtro." action={<Button variant="secondary" size="sm" onClick={() => { setCategoria('todas'); setBusca(''); }}>Limpar filtros</Button>} />
         ) : (
           <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-            {lista.map((d) => (
-              <Card key={d.id} className="p-4">
-                <div className="flex items-start gap-3">
-                  <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-blue-50 text-blue-600"><FileText size={19} /></span>
-                  <div className="min-w-0 flex-1">
-                    <p className="line-clamp-2 text-sm font-bold text-slate-900">{d.nome}</p>
-                    <p className="mt-0.5 text-xs text-slate-500">{d.categoria} · {d.versao}</p>
+            {lista.map((d) => {
+              const anexo = anexoDoDoc(d);
+              return (
+                <Card key={d.id} className="p-4">
+                  <div className="flex items-start gap-3">
+                    <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-blue-50 text-blue-600"><FileText size={19} /></span>
+                    <div className="min-w-0 flex-1">
+                      <p className="line-clamp-2 text-sm font-bold text-slate-900">{d.nome}</p>
+                      <p className="mt-0.5 text-xs text-slate-500">{d.categoria} · {d.versao}</p>
+                    </div>
+                    <Badge tone="blue">{extensaoDoArquivo(d.nome, d.mime)}</Badge>
                   </div>
-                </div>
-                <div className="mt-3 flex flex-wrap items-center gap-2 text-[11px] text-slate-500">
-                  <Badge tone="blue">{d.categoria}</Badge>
-                  <span>{fmtDate(d.atualizado)}</span>
-                  <span>· {d.tamanho}</span>
-                </div>
-                <div className="mt-2 flex flex-wrap gap-1">
-                  {d.acesso.map((r) => <Badge key={r} tone="slate" className="!text-[10px]">{ROLE_LABEL[r]}</Badge>)}
-                </div>
-                <div className="mt-3 flex gap-2 border-t border-slate-100 pt-3">
-                  <Button size="sm" variant="secondary" icon={<Eye size={14} />} onClick={() => setSelecionado(d)}>Detalhes</Button>
-                  <Button size="sm" variant="ghost" icon={<Download size={14} />} onClick={() => baixar(d)}>Baixar</Button>
-                </div>
-              </Card>
-            ))}
+                  <div className="mt-3 flex flex-wrap items-center gap-2 text-[11px] text-slate-500">
+                    <Badge tone={anexo ? 'green' : 'slate'}>{anexo ? 'Arquivo anexado' : 'Exemplo'}</Badge>
+                    <span>{fmtDate(d.atualizado)}</span>
+                    <span>· {d.tamanho}</span>
+                  </div>
+                  <div className="mt-2 flex flex-wrap gap-1">
+                    {d.acesso.map((r) => <Badge key={r} tone="slate" className="!text-[10px]">{ROLE_LABEL[r]}</Badge>)}
+                  </div>
+                  <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-slate-100 pt-3">
+                    <Button size="sm" variant="secondary" icon={<Eye size={14} />} onClick={() => setSelecionado(d)}>Detalhes</Button>
+                    {anexo
+                      ? <Button size="sm" variant="ghost" icon={<Download size={14} />} onClick={() => baixar(d)}>Baixar</Button>
+                      : <span className="text-[11px] text-slate-400">Sem arquivo para baixar</span>}
+                  </div>
+                </Card>
+              );
+            })}
           </div>
         )}
       </div>
@@ -689,7 +747,7 @@ export function DocumentosPage() {
         onClose={() => setSelecionado(null)}
         title={selecionado?.nome ?? 'Documento'}
         subtitle="Detalhes do arquivo e controle de acesso."
-        footer={<><Button variant="secondary" onClick={() => setSelecionado(null)}>Fechar</Button><Button icon={<Download size={15} />} onClick={() => selecionado && baixar(selecionado)}>Baixar</Button></>}
+        footer={<><Button variant="secondary" onClick={() => setSelecionado(null)}>Fechar</Button>{selecionado && anexoDoDoc(selecionado) && <Button icon={<Download size={15} />} onClick={() => baixar(selecionado)}>Baixar arquivo</Button>}</>}
       >
         {selecionado && (
           <div className="space-y-3 text-sm">
@@ -697,6 +755,12 @@ export function DocumentosPage() {
             <div className="flex items-center justify-between border-b border-slate-100 pb-2"><span className="text-slate-500">Versão</span><span className="font-semibold text-slate-800">{selecionado.versao}</span></div>
             <div className="flex items-center justify-between border-b border-slate-100 pb-2"><span className="text-slate-500">Atualizado em</span><span className="font-semibold text-slate-800">{fmtDate(selecionado.atualizado)}</span></div>
             <div className="flex items-center justify-between border-b border-slate-100 pb-2"><span className="text-slate-500">Tamanho</span><span className="font-semibold text-slate-800">{selecionado.tamanho}</span></div>
+            <div className="flex items-center justify-between gap-3 border-b border-slate-100 pb-2">
+              <span className="text-slate-500">Arquivo</span>
+              {anexoDoDoc(selecionado)
+                ? <Badge tone="green">{extensaoDoArquivo(selecionado.nome, selecionado.mime)} · {anexoDoDoc(selecionado)?.nome}</Badge>
+                : <Badge tone="slate">Exemplo sem arquivo anexado</Badge>}
+            </div>
             <div>
               <p className="mb-2 text-slate-500">Perfis com acesso</p>
               <div className="flex flex-wrap gap-1.5">{selecionado.acesso.map((r) => <Badge key={r} tone="green">{ROLE_LABEL[r]}</Badge>)}</div>
@@ -709,14 +773,26 @@ export function DocumentosPage() {
         open={openUpload}
         onClose={() => setOpenUpload(false)}
         title="Enviar documento"
-        subtitle="Defina categoria, versão e perfis autorizados."
-        footer={<><Button variant="secondary" onClick={() => setOpenUpload(false)}>Cancelar</Button><Button onClick={salvar}>Enviar documento</Button></>}
+        subtitle="Anexe o arquivo real, defina categoria, versão e perfis autorizados."
+        footer={<><Button variant="secondary" onClick={() => setOpenUpload(false)} disabled={enviando}>Cancelar</Button><Button onClick={() => void salvar()} disabled={enviando} icon={<Upload size={15} />}>{enviando ? 'Enviando...' : 'Enviar documento'}</Button></>}
       >
         <div className="grid gap-4 sm:grid-cols-2">
-          <Field label="Nome do documento" className="sm:col-span-2"><input className={inputClass} value={form.nome} onChange={(e) => setForm({ ...form, nome: e.target.value })} placeholder="Ex.: Regulamento Interno" /></Field>
+          <Field label="Arquivo do documento" className="sm:col-span-2" hint="PDF, imagem, texto ou Office, até 5 MB. O conteúdo fica disponível apenas para os perfis autorizados.">
+            <input
+              type="file"
+              accept=".pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.csv,image/*"
+              onChange={(e) => selecionarArquivo(e.target.files?.[0] ?? null)}
+              className="block w-full cursor-pointer rounded-xl border border-dashed border-slate-300 bg-slate-50 px-3 py-2 text-xs text-slate-600 file:mr-3 file:rounded-lg file:border-0 file:bg-brand-600 file:px-3 file:py-2 file:text-xs file:font-semibold file:text-white hover:file:bg-brand-700"
+            />
+          </Field>
+          {form.arquivo && (
+            <p className="sm:col-span-2 -mt-2 flex items-center gap-2 rounded-lg bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-700">
+              <FileText size={14} /> {form.arquivo.name} · {formatarTamanho(form.arquivo.size)}
+            </p>
+          )}
+          <Field label="Nome do documento" className="sm:col-span-2"><input className={inputClass} value={form.nome} maxLength={120} onChange={(e) => setForm({ ...form, nome: e.target.value })} placeholder="Ex.: Regulamento Interno" /></Field>
           <Field label="Categoria"><input className={inputClass} value={form.categoria} onChange={(e) => setForm({ ...form, categoria: e.target.value })} /></Field>
           <Field label="Versão"><input className={inputClass} value={form.versao} onChange={(e) => setForm({ ...form, versao: e.target.value })} placeholder="v1.0" /></Field>
-          <Field label="Tamanho aproximado"><input className={inputClass} value={form.tamanho} onChange={(e) => setForm({ ...form, tamanho: e.target.value })} placeholder="500 KB" /></Field>
         </div>
         <p className="mb-2 mt-4 text-xs font-semibold text-slate-600">Perfis com acesso</p>
         <div className="flex flex-wrap gap-2">

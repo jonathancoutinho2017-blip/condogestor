@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { seed } from './data';
+import { TAMANHO_MAX_ANEXO, mimePermitidoPara, validarAnexo } from './anexos';
 import type { AppState, Attachment, AuditEntry, Charge, ChargePix, GenerateChargesResult, Invite, Item, ListKey, Movement, QueueItem, Session, Setting, User } from './types';
 import { nowTime, todayISO, uid } from './utils';
 
@@ -72,6 +73,7 @@ interface StoreValue {
   logout: () => void;
   validateInvite: (token: string) => Promise<{ ok: boolean; message: string }>;
   uploadFiles: (entidade: string, registroId: string, files: File[]) => Promise<number>;
+  uploadAnexo: (entidade: string, registroId: string, arquivo: File, id?: string) => Promise<Attachment | null>;
   saveSignature: (entidade: string, registroId: string, nome: string, dataUrl: string) => Promise<boolean>;
   add: <K extends ListKey>(key: K, item: Item<K>) => void;
   update: <K extends ListKey>(key: K, id: string, patch: Partial<Item<K>>) => void;
@@ -594,6 +596,34 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     return enviados;
   }, [add, notify, fail]);
 
+  const uploadAnexo = useCallback(async (entidade: string, registroId: string, arquivo: File, id?: string) => {
+    if (arquivo.size > TAMANHO_MAX_ANEXO) {
+      notify(`"${arquivo.name}" passa de 5 MB e não foi enviado.`, 'error');
+      return null;
+    }
+    if (!mimePermitidoPara(entidade, arquivo.type)) {
+      notify('Tipo de arquivo não permitido para este envio.', 'error');
+      return null;
+    }
+    try {
+      const dataUrl = await fileToDataUrl(arquivo);
+      const anexo: Attachment = {
+        id: id ?? uid(), entidade, registroId, nome: arquivo.name.slice(0, 160), mime: arquivo.type,
+        dataUrl, criadoEm: `${todayISO()} ${nowTime()}`,
+      };
+      const erro = validarAnexo(entidade, anexo);
+      if (erro) {
+        notify(erro, 'error');
+        return null;
+      }
+      add('attachments', anexo);
+      return anexo;
+    } catch (e) {
+      fail(e);
+      return null;
+    }
+  }, [add, notify, fail]);
+
   const saveSignature = useCallback(async (entidade: string, registroId: string, nome: string, dataUrl: string) => {
     const anexo: Attachment = {
       id: uid(), entidade, registroId, nome: `Assinatura · ${nome}`, mime: 'image/png',
@@ -746,8 +776,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   }, [online]);
 
   const value = useMemo<StoreValue>(
-    () => ({ state, session: state.session, online, busy, syncing, demoRequired, demoKey, configLoading, twoFactorEnabled, activeCondoId, vapidPublicKey, pushEnabled, toasts, setDemoKey, setActiveCondo, createUser, updateUser, deleteUser, changePassword, subscribePush, unsubscribePush, sendTestPush, exportMyData, requestDataDeletion, exportCondoBackup, restoreCondoBackup, savePaymentSettings, runPaymentReminders, generateCharges, chargeReservation, confirmCharge, cancelCharge, fetchChargePix, login, verifyTwoFactor, setupTwoFactor, enableTwoFactor, disableTwoFactor, logout, validateInvite, uploadFiles, saveSignature, add, update, remove, log, notify, sync, refresh, dismissToast }),
-    [state, online, busy, syncing, demoRequired, demoKey, configLoading, twoFactorEnabled, activeCondoId, vapidPublicKey, pushEnabled, toasts, setDemoKey, setActiveCondo, createUser, updateUser, deleteUser, changePassword, subscribePush, unsubscribePush, sendTestPush, exportMyData, requestDataDeletion, exportCondoBackup, restoreCondoBackup, savePaymentSettings, runPaymentReminders, generateCharges, chargeReservation, confirmCharge, cancelCharge, fetchChargePix, login, verifyTwoFactor, setupTwoFactor, enableTwoFactor, disableTwoFactor, logout, validateInvite, uploadFiles, saveSignature, add, update, remove, log, notify, sync, refresh, dismissToast],
+    () => ({ state, session: state.session, online, busy, syncing, demoRequired, demoKey, configLoading, twoFactorEnabled, activeCondoId, vapidPublicKey, pushEnabled, toasts, setDemoKey, setActiveCondo, createUser, updateUser, deleteUser, changePassword, subscribePush, unsubscribePush, sendTestPush, exportMyData, requestDataDeletion, exportCondoBackup, restoreCondoBackup, savePaymentSettings, runPaymentReminders, generateCharges, chargeReservation, confirmCharge, cancelCharge, fetchChargePix, login, verifyTwoFactor, setupTwoFactor, enableTwoFactor, disableTwoFactor, logout, validateInvite, uploadFiles, uploadAnexo, saveSignature, add, update, remove, log, notify, sync, refresh, dismissToast }),
+    [state, online, busy, syncing, demoRequired, demoKey, configLoading, twoFactorEnabled, activeCondoId, vapidPublicKey, pushEnabled, toasts, setDemoKey, setActiveCondo, createUser, updateUser, deleteUser, changePassword, subscribePush, unsubscribePush, sendTestPush, exportMyData, requestDataDeletion, exportCondoBackup, restoreCondoBackup, savePaymentSettings, runPaymentReminders, generateCharges, chargeReservation, confirmCharge, cancelCharge, fetchChargePix, login, verifyTwoFactor, setupTwoFactor, enableTwoFactor, disableTwoFactor, logout, validateInvite, uploadFiles, uploadAnexo, saveSignature, add, update, remove, log, notify, sync, refresh, dismissToast],
   );
 
   return <StoreContext.Provider value={value}>{children}</StoreContext.Provider>;

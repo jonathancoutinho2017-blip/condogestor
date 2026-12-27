@@ -1,10 +1,11 @@
-import { useMemo, useState, type FormEvent } from 'react';
+import { useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import {
-  AlertTriangle, ArrowLeft, Bell, CalendarDays, Check, CheckCheck, Clock, FileText,
+  AlertTriangle, ArrowLeft, Bell, CalendarDays, Check, CheckCheck, Clock, Download, FileText,
   Image as ImageIcon, Info, MapPin, Megaphone, Paperclip, Pin, Plus, Search, Send,
-  ShieldAlert, Sparkles, Users, Vote,
+  ShieldAlert, Sparkles, Users, Vote, X,
 } from 'lucide-react';
 import { avisoIA, classificarOcorrencia } from '../ai';
+import { extensaoDoArquivo, formatarTamanho, tamanhoEmBytes } from '../anexos';
 import { useApp } from '../store';
 import type { ChatMessage, Notice, Occurrence, Poll, PollOption, Role } from '../types';
 import {
@@ -256,10 +257,13 @@ type Conversa = {
 };
 
 export function MensagensPage() {
-  const { state, session, add, update, log, notify } = useApp();
+  const { state, session, add, update, log, notify, uploadAnexo } = useApp();
   const [ativo, setAtivo] = useState<string | null>(null);
   const [mobileChat, setMobileChat] = useState(false);
   const [texto, setTexto] = useState('');
+  const [arquivoAnexo, setArquivoAnexo] = useState<File | null>(null);
+  const [enviando, setEnviando] = useState(false);
+  const inputAnexo = useRef<HTMLInputElement>(null);
 
   const uidUser = session?.userId ?? '';
   const nomeUser = session?.name ?? '';
@@ -293,6 +297,7 @@ export function MensagensPage() {
   const selecionar = (c: Conversa) => {
     setAtivo(c.key);
     setMobileChat(true);
+    setArquivoAnexo(null);
     const naoLidas = c.msgs.filter((m) => !m.lida && m.para === uidUser);
     naoLidas.forEach((m) => update('messages', m.id, { lida: true }));
     if (naoLidas.length > 0) {
@@ -301,12 +306,29 @@ export function MensagensPage() {
     }
   };
 
-  const enviar = (e: FormEvent) => {
+  const escolherAnexo = (e: ChangeEvent<HTMLInputElement>) => {
+    const arquivo = e.target.files?.[0] ?? null;
+    e.target.value = '';
+    if (arquivo) setArquivoAnexo(arquivo);
+  };
+
+  const enviar = async (e: FormEvent) => {
     e.preventDefault();
-    if (!texto.trim() || !selecionada || !session) return;
+    if ((!texto.trim() && !arquivoAnexo) || !selecionada || !session || enviando) return;
     const para = selecionada.msgs.find((m) => m.para !== uidUser)?.para ?? selecionada.key;
+    const msgId = uid();
+    const anexoId = arquivoAnexo ? uid() : undefined;
+    const nomeArquivo = arquivoAnexo?.name.slice(0, 160);
+    if (arquivoAnexo && anexoId) {
+      setEnviando(true);
+      const anexo = await uploadAnexo('messages', msgId, arquivoAnexo, anexoId);
+      if (!anexo) {
+        setEnviando(false);
+        return;
+      }
+    }
     const msg: ChatMessage = {
-      id: uid(),
+      id: msgId,
       de: session.name,
       para,
       texto: texto.trim(),
@@ -314,14 +336,15 @@ export function MensagensPage() {
       hora: nowTime(),
       grupo: selecionada.key,
       lida: true,
+      ...(nomeArquivo ? { anexo: nomeArquivo, anexoId } : {}),
     };
     add('messages', msg);
-    log('Enviou mensagem', selecionada.titulo);
-    notify('Mensagem enviada.');
+    log('Enviou mensagem', `${selecionada.titulo}${nomeArquivo ? ` · anexo ${nomeArquivo}` : ''}`);
+    notify(nomeArquivo ? 'Mensagem com anexo enviada.' : 'Mensagem enviada.');
     setTexto('');
+    setArquivoAnexo(null);
+    setEnviando(false);
   };
-
-  const anexar = () => notify('Anexo simulado: nenhum arquivo real foi enviado nesta demonstração.', 'info');
 
   return (
     <div className="animate-fadeUp">
@@ -349,7 +372,7 @@ export function MensagensPage() {
                   <Avatar name={c.titulo} size={40} />
                   <span className="min-w-0 flex-1">
                     <span className="block truncate text-sm font-bold text-slate-800">{c.titulo}</span>
-                    <span className="mt-0.5 block truncate text-xs text-slate-500">{c.ultima.texto}</span>
+                    <span className="mt-0.5 block truncate text-xs text-slate-500">{c.ultima.texto || (c.ultima.anexo ? `Anexo: ${c.ultima.anexo}` : '')}</span>
                   </span>
                   <span className="flex shrink-0 flex-col items-end gap-1">
                     <span className="text-[10px] text-slate-400">{fmtShort(c.ultima.data)}</span>
@@ -370,21 +393,42 @@ export function MensagensPage() {
                     <p className="truncate text-sm font-bold text-slate-900">{selecionada.titulo}</p>
                     <p className="truncate text-[11px] text-slate-400">{selecionada.msgs.length} mensagem(ns) · {fmtShort(selecionada.ultima.data)}</p>
                   </div>
-                  <button onClick={anexar} className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-2.5 py-2 text-xs font-semibold text-slate-600 transition hover:bg-slate-50" title="Anexo simulado">
+                  <button onClick={() => inputAnexo.current?.click()} className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-2.5 py-2 text-xs font-semibold text-slate-600 transition hover:bg-slate-50" title="Anexar arquivo (PDF, imagem, texto ou Office, até 5 MB)">
                     <Paperclip size={15} /><span className="hidden sm:inline">Anexar</span>
                   </button>
+                  <input ref={inputAnexo} type="file" accept=".pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.csv,image/*" className="hidden" onChange={escolherAnexo} aria-label="Escolher arquivo para anexar" />
                 </header>
 
                 <div className="flex-1 space-y-3 overflow-y-auto bg-slate-50/50 p-4">
                   {selecionada.msgs.map((m) => {
                     const meu = m.de === nomeUser;
+                    const anexo = m.anexoId ? state.attachments.find((a) => a.id === m.anexoId) : undefined;
                     return (
                       <div key={m.id} className={`flex ${meu ? 'justify-end' : 'justify-start'}`}>
                         {!meu && <Avatar name={m.de} size={28} className="mr-2 self-end" />}
                         <div className={`max-w-[82%] rounded-2xl px-3.5 py-2.5 text-sm shadow-sm ${meu ? 'rounded-br-md bg-brand-600 text-white' : 'rounded-bl-md border border-slate-200 bg-white text-slate-700'}`}>
                           {!meu && <p className="mb-1 text-[10px] font-bold text-brand-600">{m.de}</p>}
-                          <p className="whitespace-pre-wrap break-words">{m.texto}</p>
-                          {m.anexo && <p className="mt-1 flex items-center gap-1 text-[11px] opacity-80"><Paperclip size={11} /> {m.anexo}</p>}
+                          {m.texto && <p className="whitespace-pre-wrap break-words">{m.texto}</p>}
+                          {anexo && (
+                            anexo.mime.startsWith('image/') ? (
+                              <a href={anexo.dataUrl} download={anexo.nome} className={`mt-1 block overflow-hidden rounded-xl ring-1 ${meu ? 'ring-white/25' : 'ring-slate-200'}`} title={`Baixar ${anexo.nome}`}>
+                                <img src={anexo.dataUrl} alt={anexo.nome} className="max-h-48 w-full object-cover" />
+                                <span className={`flex items-center gap-1.5 px-2 py-1.5 text-[10px] font-semibold ${meu ? 'bg-white/10 text-blue-50' : 'bg-slate-50 text-slate-600'}`}>
+                                  <ImageIcon size={11} /> {anexo.nome} · {formatarTamanho(tamanhoEmBytes(anexo.dataUrl))}
+                                </span>
+                              </a>
+                            ) : (
+                              <a href={anexo.dataUrl} download={anexo.nome} className={`mt-2 flex max-w-full items-center gap-2 rounded-xl border px-2.5 py-2 text-xs font-semibold transition ${meu ? 'border-white/25 bg-white/10 text-white hover:bg-white/20' : 'border-slate-200 bg-slate-50 text-brand-700 hover:bg-slate-100'}`} title={`Baixar ${anexo.nome}`}>
+                                <FileText size={15} className="shrink-0" />
+                                <span className="min-w-0 flex-1 truncate">
+                                  {anexo.nome}
+                                  <span className={`block text-[10px] font-normal ${meu ? 'text-blue-100' : 'text-slate-400'}`}>{extensaoDoArquivo(anexo.nome, anexo.mime)} · {formatarTamanho(tamanhoEmBytes(anexo.dataUrl))}</span>
+                                </span>
+                                <Download size={14} className="shrink-0" />
+                              </a>
+                            )
+                          )}
+                          {!anexo && m.anexo && <p className="mt-1 flex items-center gap-1 text-[11px] opacity-80"><Paperclip size={11} /> {m.anexo}</p>}
                           <p className={`mt-1 text-[10px] ${meu ? 'text-blue-100' : 'text-slate-400'}`}>{m.hora} · {fmtShort(m.data)}{meu ? ' · Enviada' : ''}</p>
                         </div>
                       </div>
@@ -392,9 +436,16 @@ export function MensagensPage() {
                   })}
                 </div>
 
-                <form onSubmit={enviar} className="flex items-center gap-2 border-t border-slate-100 bg-white p-3">
-                  <input value={texto} onChange={(e) => setTexto(e.target.value)} className={inputClass} placeholder="Escreva sua mensagem..." aria-label="Mensagem" />
-                  <Button type="submit" icon={<Send size={16} />} disabled={!texto.trim()} className="shrink-0">Enviar</Button>
+                {arquivoAnexo && (
+                  <div className="flex items-center gap-2 border-t border-slate-100 bg-brand-50/60 px-3 py-2 text-xs text-brand-800">
+                    <Paperclip size={14} className="shrink-0" />
+                    <span className="min-w-0 flex-1 truncate font-semibold">{arquivoAnexo.name} · {formatarTamanho(arquivoAnexo.size)}</span>
+                    <button type="button" onClick={() => setArquivoAnexo(null)} className="rounded-lg p-1 text-brand-700 hover:bg-brand-100" aria-label="Remover anexo" title="Remover anexo"><X size={14} /></button>
+                  </div>
+                )}
+                <form onSubmit={(e) => void enviar(e)} className="flex items-center gap-2 border-t border-slate-100 bg-white p-3">
+                  <input value={texto} onChange={(e) => setTexto(e.target.value)} className={inputClass} placeholder={arquivoAnexo ? 'Escreva uma legenda (opcional)...' : 'Escreva sua mensagem...'} aria-label="Mensagem" />
+                  <Button type="submit" icon={<Send size={16} />} disabled={(!texto.trim() && !arquivoAnexo) || enviando} className="shrink-0">{enviando ? 'Enviando...' : 'Enviar'}</Button>
                 </form>
               </>
             ) : (
