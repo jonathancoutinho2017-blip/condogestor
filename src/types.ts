@@ -11,6 +11,29 @@ export interface Session {
   condoId: string;
 }
 
+export interface UserSession {
+  id: string;
+  atual: boolean;
+  criadaEm: string;
+  ultimoAcessoEm: string;
+  expiraEm: string;
+  ip: string;
+  dispositivo: string;
+}
+
+export interface SecurityEvent {
+  id: string;
+  acao: string;
+  detalhe?: string;
+  ip: string;
+  em: string;
+}
+
+export interface SecurityOverview {
+  sessoes: UserSession[];
+  eventos: SecurityEvent[];
+}
+
 export interface Notice {
   id: string;
   titulo: string;

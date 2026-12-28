@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { seed } from './data';
 import { TAMANHO_MAX_ANEXO, mimePermitidoPara, validarAnexo } from './anexos';
-import type { AppState, Attachment, AuditEntry, Charge, ChargePix, GenerateChargesResult, Invite, Item, ListKey, Movement, QueueItem, Session, Setting, User } from './types';
+import type { AppState, Attachment, AuditEntry, Charge, ChargePix, GenerateChargesResult, Invite, Item, ListKey, Movement, QueueItem, SecurityOverview, Session, Setting, User } from './types';
 import { nowTime, todayISO, uid } from './utils';
 
 const STATE_KEY = 'condogestor.state.v1';
@@ -53,6 +53,9 @@ interface StoreValue {
   generateRecoveryCodes: (senhaAtual: string) => Promise<string[] | null>;
   recoverPassword: (email: string, codigo: string, novaSenha: string) => Promise<{ ok: boolean; message: string }>;
   resetUserPassword: (id: string) => Promise<{ nome: string; email: string; senhaTemporaria: string } | null>;
+  securityOverview: () => Promise<SecurityOverview | null>;
+  revokeSession: (jti: string) => Promise<boolean>;
+  revokeOtherSessions: () => Promise<number | null>;
   vapidPublicKey: string | null;
   pushEnabled: boolean;
   subscribePush: () => Promise<boolean>;
@@ -482,6 +485,38 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     }
   }, [fail]);
 
+  const securityOverview = useCallback(async () => {
+    try {
+      return await api<SecurityOverview>('/me/security');
+    } catch (e) {
+      fail(e);
+      return null;
+    }
+  }, [fail]);
+
+  const revokeSession = useCallback(async (jti: string) => {
+    try {
+      await api(`/me/sessions/${encodeURIComponent(jti)}/revoke`, { method: 'POST' });
+      notify('Sessão encerrada. O dispositivo precisará entrar novamente.');
+      return true;
+    } catch (e) {
+      fail(e);
+      return false;
+    }
+  }, [notify, fail]);
+
+  const revokeOtherSessions = useCallback(async () => {
+    try {
+      const res = await api<{ ok: boolean; encerradas: number }>('/me/sessions/revoke-others', { method: 'POST' });
+      if (res.encerradas > 0) notify(`${res.encerradas} outra(s) sessão(ões) encerrada(s).`);
+      else notify('Nenhuma outra sessão ativa para encerrar.', 'info');
+      return res.encerradas;
+    } catch (e) {
+      fail(e);
+      return null;
+    }
+  }, [notify, fail]);
+
   const login = useCallback(async (email: string, password: string) => {
     setBusy(true);
     try {
@@ -835,8 +870,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   }, [online]);
 
   const value = useMemo<StoreValue>(
-    () => ({ state, session: state.session, online, busy, syncing, demoRequired, demoKey, configLoading, twoFactorEnabled, activeCondoId, vapidPublicKey, pushEnabled, toasts, setDemoKey, setActiveCondo, createUser, updateUser, deleteUser, changePassword, recoveryCodeStatus, generateRecoveryCodes, recoverPassword, resetUserPassword, subscribePush, unsubscribePush, sendTestPush, exportMyData, requestDataDeletion, exportCondoBackup, restoreCondoBackup, savePaymentSettings, runPaymentReminders, generateCharges, chargeReservation, confirmCharge, cancelCharge, fetchChargePix, login, verifyTwoFactor, setupTwoFactor, enableTwoFactor, disableTwoFactor, logout, validateInvite, uploadFiles, uploadAnexo, saveSignature, add, update, remove, log, notify, sync, refresh, dismissToast }),
-    [state, online, busy, syncing, demoRequired, demoKey, configLoading, twoFactorEnabled, activeCondoId, vapidPublicKey, pushEnabled, toasts, setDemoKey, setActiveCondo, createUser, updateUser, deleteUser, changePassword, recoveryCodeStatus, generateRecoveryCodes, recoverPassword, resetUserPassword, subscribePush, unsubscribePush, sendTestPush, exportMyData, requestDataDeletion, exportCondoBackup, restoreCondoBackup, savePaymentSettings, runPaymentReminders, generateCharges, chargeReservation, confirmCharge, cancelCharge, fetchChargePix, login, verifyTwoFactor, setupTwoFactor, enableTwoFactor, disableTwoFactor, logout, validateInvite, uploadFiles, uploadAnexo, saveSignature, add, update, remove, log, notify, sync, refresh, dismissToast],
+    () => ({ state, session: state.session, online, busy, syncing, demoRequired, demoKey, configLoading, twoFactorEnabled, activeCondoId, vapidPublicKey, pushEnabled, toasts, setDemoKey, setActiveCondo, createUser, updateUser, deleteUser, changePassword, recoveryCodeStatus, generateRecoveryCodes, recoverPassword, resetUserPassword, securityOverview, revokeSession, revokeOtherSessions, subscribePush, unsubscribePush, sendTestPush, exportMyData, requestDataDeletion, exportCondoBackup, restoreCondoBackup, savePaymentSettings, runPaymentReminders, generateCharges, chargeReservation, confirmCharge, cancelCharge, fetchChargePix, login, verifyTwoFactor, setupTwoFactor, enableTwoFactor, disableTwoFactor, logout, validateInvite, uploadFiles, uploadAnexo, saveSignature, add, update, remove, log, notify, sync, refresh, dismissToast }),
+    [state, online, busy, syncing, demoRequired, demoKey, configLoading, twoFactorEnabled, activeCondoId, vapidPublicKey, pushEnabled, toasts, setDemoKey, setActiveCondo, createUser, updateUser, deleteUser, changePassword, recoveryCodeStatus, generateRecoveryCodes, recoverPassword, resetUserPassword, securityOverview, revokeSession, revokeOtherSessions, subscribePush, unsubscribePush, sendTestPush, exportMyData, requestDataDeletion, exportCondoBackup, restoreCondoBackup, savePaymentSettings, runPaymentReminders, generateCharges, chargeReservation, confirmCharge, cancelCharge, fetchChargePix, login, verifyTwoFactor, setupTwoFactor, enableTwoFactor, disableTwoFactor, logout, validateInvite, uploadFiles, uploadAnexo, saveSignature, add, update, remove, log, notify, sync, refresh, dismissToast],
   );
 
   return <StoreContext.Provider value={value}>{children}</StoreContext.Provider>;

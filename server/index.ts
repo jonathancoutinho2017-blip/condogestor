@@ -16,6 +16,7 @@ import type { Attachment, Charge, ChargeAviso, ChargeEvento, ChargeItem, ChatMes
 import { encargosCobranca, fmtBRL, nowTime, todayISO, vencimentoDaCompetencia } from '../src/utils';
 import { planejarAvisosCobranca } from '../src/avisos';
 import { CODIGO_RECUPERACAO_TAMANHO, CODIGOS_RECUPERACAO, formatarCodigoRecuperacao, normalizarCodigoRecuperacao } from '../src/recuperacao';
+import { SESSAO_DURACAO_MS, dispositivoDoUserAgent, formatarIp, sessoesAtivas, type SessaoBruta } from '../src/sessoes';
 
 const PORT = Number(process.env.PORT || 3001);
 const SECRET = process.env.JWT_SECRET || 'condogestor-desenvolvimento-troque-em-producao';
@@ -63,8 +64,21 @@ db.exec(`
     jti TEXT PRIMARY KEY,
     user_id TEXT NOT NULL,
     created TEXT NOT NULL,
-    revoked INTEGER NOT NULL DEFAULT 0
+    revoked INTEGER NOT NULL DEFAULT 0,
+    ip TEXT,
+    user_agent TEXT,
+    last_seen TEXT
   );
+  CREATE TABLE IF NOT EXISTS security_events (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    condo_id TEXT,
+    action TEXT NOT NULL,
+    detail TEXT,
+    ip TEXT,
+    created_at TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_security_events_user ON security_events(user_id, created_at);
   CREATE TABLE IF NOT EXISTS push_keys (
     id TEXT PRIMARY KEY,
     public_key TEXT NOT NULL,
@@ -102,6 +116,12 @@ const colunasUsuario = (db.prepare('PRAGMA table_info(users)').all() as { name: 
 if (!colunasUsuario.includes('two_factor_secret')) db.exec('ALTER TABLE users ADD COLUMN two_factor_secret TEXT');
 if (!colunasUsuario.includes('two_factor_enabled')) db.exec('ALTER TABLE users ADD COLUMN two_factor_enabled INTEGER NOT NULL DEFAULT 0');
 if (!colunasUsuario.includes('active')) db.exec('ALTER TABLE users ADD COLUMN active INTEGER NOT NULL DEFAULT 1');
+
+// Migração das sessões criadas antes do registro de IP/dispositivo (sessões ativas em Minha conta).
+const colunasSessoes = (db.prepare('PRAGMA table_info(sessions)').all() as { name: string }[]).map((c) => c.name);
+if (!colunasSessoes.includes('ip')) db.exec('ALTER TABLE sessions ADD COLUMN ip TEXT');
+if (!colunasSessoes.includes('user_agent')) db.exec('ALTER TABLE sessions ADD COLUMN user_agent TEXT');
+if (!colunasSessoes.includes('last_seen')) db.exec('ALTER TABLE sessions ADD COLUMN last_seen TEXT');
 
 const COLLECTIONS = Object.keys(seed).filter((k) => k !== 'session' && k !== 'audit' && k !== 'queue') as (keyof typeof seed)[];
 
@@ -196,6 +216,8 @@ function rateLimit(key: string, max: number, windowMs: number) {
 const clientIp = (req: Request) => String(req.ip || req.headers['x-forwarded-for'] || 'desconhecido').split(',')[0].trim();
 
 const app = express();
+// Atrás do proxy do Render, usa o IP real do cliente (X-Forwarded-For) nos limites de tentativas e nas sessões.
+app.set('trust proxy', 1);
 app.use(cors());
 app.use(express.json({ limit: '30mb' }));
 app.use((_req, res, next) => {
@@ -222,6 +244,9 @@ const now = () => {
   return { date: d.toISOString().slice(0, 10), time: d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }) };
 };
 
+const ultimoToqueSessao = new Map<string, number>();
+const INTERVALO_TOQUE_SESSAO_MS = 60 * 1000;
+
 function auth(req: AuthedRequest, res: Response, next: NextFunction) {
   const header = req.headers.authorization || '';
   const token = header.startsWith('Bearer ') ? header.slice(7) : '';
@@ -233,6 +258,17 @@ function auth(req: AuthedRequest, res: Response, next: NextFunction) {
       const session = db.prepare('SELECT revoked FROM sessions WHERE jti = ?').get(payload.jti) as { revoked: number } | undefined;
       if (!session || session.revoked) return res.status(401).json({ error: 'Sessão encerrada. Entre novamente.' });
       req.jti = payload.jti;
+      // Atualiza o último acesso no máximo uma vez por minuto por sessão.
+      const agoraMs = Date.now();
+      if (agoraMs - (ultimoToqueSessao.get(payload.jti) ?? 0) > INTERVALO_TOQUE_SESSAO_MS) {
+        db.prepare('UPDATE sessions SET last_seen = ? WHERE jti = ?').run(new Date().toISOString(), payload.jti);
+        ultimoToqueSessao.set(payload.jti, agoraMs);
+        if (ultimoToqueSessao.size > 5000) {
+          for (const [chave, quando] of ultimoToqueSessao) {
+            if (agoraMs - quando > 30 * 60 * 1000) ultimoToqueSessao.delete(chave);
+          }
+        }
+      }
     }
     const row = db.prepare('SELECT * FROM users WHERE id = ?').get(payload.sub) as Record<string, string> | undefined;
     if (!row) return res.status(401).json({ error: 'Usuário não encontrado.' });
@@ -337,6 +373,24 @@ function gerarCodigosRecuperacao(userId: string): string[] {
 const revogarSessoesDoUsuario = (userId: string) => {
   db.prepare('UPDATE sessions SET revoked = 1 WHERE user_id = ?').run(userId);
 };
+
+// ----- Sessões ativas e histórico de segurança da própria conta -----
+function addSecurityEvent(userId: string, condoId: string | null, action: string, detail?: string, ip?: string) {
+  db.prepare('INSERT INTO security_events (id, user_id, condo_id, action, detail, ip, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+    .run(`seg-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, userId, condoId, action, detail ?? null, ip ?? null, new Date().toISOString());
+  // Mantém no máximo 100 eventos recentes por usuário para conter o crescimento da tabela.
+  db.prepare('DELETE FROM security_events WHERE user_id = ? AND id NOT IN (SELECT id FROM security_events WHERE user_id = ? ORDER BY created_at DESC LIMIT 100)')
+    .run(userId, userId);
+}
+
+/** Cria a sessão revogável registrando IP e dispositivo para a tela de sessões ativas. */
+function criarSessao(userId: string, req: Request): string {
+  const jti = `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+  const agora = new Date().toISOString();
+  db.prepare('INSERT INTO sessions (jti, user_id, created, revoked, ip, user_agent, last_seen) VALUES (?, ?, ?, 0, ?, ?, ?)')
+    .run(jti, userId, agora, clientIp(req), String(req.header('user-agent') || '').slice(0, 300), agora);
+  return jti;
+}
 
 const ehGestor = (user: NonNullable<AuthedRequest['user']>) => user.role === 'sindico' || user.role === 'admin';
 const unidadeDoUsuario = (user: NonNullable<AuthedRequest['user']>) =>
@@ -566,9 +620,9 @@ app.post('/api/auth/login', (req, res) => {
     ...(row.block ? { block: row.block } : {}),
     condoId: row.condo_id,
   };
-  const jti = `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+  const jti = criarSessao(row.id, req);
   const token = jwt.sign({ sub: row.id, role: row.role, jti }, SECRET, { expiresIn: '12h' });
-  db.prepare('INSERT INTO sessions (jti, user_id, created, revoked) VALUES (?, ?, ?, 0)').run(jti, row.id, new Date().toISOString());
+  addSecurityEvent(row.id, row.condo_id, 'Login realizado', dispositivoDoUserAgent(req.header('user-agent')), clientIp(req));
   addAudit({ name: row.name, role: row.role as Role }, row.condo_id, 'Entrou no sistema', row.email);
   res.json({ token, session });
 });
@@ -585,6 +639,7 @@ app.post('/api/me/password', auth, (req: AuthedRequest, res) => {
   db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(bcrypt.hashSync(novaSenha, 10), req.user!.id);
   if (req.jti) db.prepare('UPDATE sessions SET revoked = 1 WHERE user_id = ? AND jti <> ?').run(req.user!.id, req.jti);
   addAudit(req.user!, req.condoId ?? req.user!.condoId, 'Alterou sua senha');
+  addSecurityEvent(req.user!.id, req.condoId ?? req.user!.condoId, 'Senha alterada', 'Outras sessões encerradas', clientIp(req));
   res.json({ ok: true });
 });
 
@@ -607,6 +662,7 @@ app.post('/api/me/recovery-codes', auth, (req: AuthedRequest, res) => {
   }
   const codigos = gerarCodigosRecuperacao(user.id);
   addAudit(user, req.condoId ?? user.condoId, 'Gerou códigos de recuperação', `${codigos.length} códigos de uso único`);
+  addSecurityEvent(user.id, req.condoId ?? user.condoId, 'Códigos de recuperação gerados', `${codigos.length} códigos de uso único`, clientIp(req));
   res.status(201).json({ codigos, total: codigos.length });
 });
 
@@ -627,7 +683,10 @@ app.post('/api/auth/recover', (req, res) => {
     && !!db.prepare('SELECT 1 AS ok FROM recovery_codes WHERE user_id = ? AND code_hash = ? AND used_at IS NULL')
       .get(String(row.id), hashCodigoRecuperacao(String(row.id), codigoNormalizado));
   if (!row || !codigoValido) {
-    if (row) addAudit({ name: String(row.name), role: row.role as Role }, String(row.condo_id), 'Falha na recuperação de senha', `Código inválido · ${identificador}`);
+    if (row) {
+      addAudit({ name: String(row.name), role: row.role as Role }, String(row.condo_id), 'Falha na recuperação de senha', `Código inválido · ${identificador}`);
+      addSecurityEvent(String(row.id), String(row.condo_id), 'Tentativa de recuperação falhou', 'Código inválido', clientIp(req));
+    }
     return res.status(401).json({ error: 'E-mail ou código de recuperação inválidos.' });
   }
   db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(bcrypt.hashSync(senha, 10), String(row.id));
@@ -636,12 +695,58 @@ app.post('/api/auth/recover', (req, res) => {
   revogarSessoesDoUsuario(String(row.id));
   rateAttempts.delete(`login:${clientIp(req)}:${identificador}`);
   addAudit({ name: String(row.name), role: row.role as Role }, String(row.condo_id), 'Redefiniu a senha com código de recuperação', identificador);
+  addSecurityEvent(String(row.id), String(row.condo_id), 'Senha redefinida com código de recuperação', 'Sessões e códigos encerrados', clientIp(req));
   res.json({ ok: true });
 });
 
 app.post('/api/auth/logout', auth, (req: AuthedRequest, res) => {
   if (req.jti) db.prepare('UPDATE sessions SET revoked = 1 WHERE jti = ?').run(req.jti);
+  addSecurityEvent(req.user!.id, req.condoId ?? req.user!.condoId, 'Saiu do sistema', dispositivoDoUserAgent(req.header('user-agent')), clientIp(req));
   addAudit(req.user!, req.condoId ?? req.user!.condoId,'Encerrou sessão');
+  res.json({ ok: true });
+});
+
+app.get('/api/me/security', auth, (req: AuthedRequest, res) => {
+  const user = req.user!;
+  const linhas = db.prepare('SELECT jti, created, revoked, ip, user_agent, last_seen FROM sessions WHERE user_id = ? AND revoked = 0 ORDER BY created DESC LIMIT 50')
+    .all(user.id) as unknown as SessaoBruta[];
+  const eventos = db.prepare('SELECT id, action, detail, ip, created_at FROM security_events WHERE user_id = ? ORDER BY created_at DESC, id DESC LIMIT 20')
+    .all(user.id) as unknown as { id: string; action: string; detail: string | null; ip: string | null; created_at: string }[];
+  res.json({
+    sessoes: sessoesAtivas(linhas, req.jti),
+    eventos: eventos.map((e) => ({
+      id: e.id, acao: e.action, ...(e.detail ? { detalhe: e.detail } : {}),
+      ip: formatarIp(e.ip), em: e.created_at,
+    })),
+  });
+});
+
+app.post('/api/me/sessions/revoke-others', auth, (req: AuthedRequest, res) => {
+  const user = req.user!;
+  // Só revoga sessões ainda dentro da janela de 12 horas; sessões expiradas já não são válidas.
+  const limite = new Date(Date.now() - SESSAO_DURACAO_MS).toISOString();
+  const info = db.prepare('UPDATE sessions SET revoked = 1 WHERE user_id = ? AND revoked = 0 AND jti <> ? AND created > ?')
+    .run(user.id, req.jti ?? '', limite);
+  const encerradas = Number(info.changes);
+  if (encerradas > 0) {
+    const texto = `${encerradas} ${encerradas === 1 ? 'sessão' : 'sessões'}`;
+    addSecurityEvent(user.id, req.condoId ?? user.condoId, 'Outras sessões encerradas', texto, clientIp(req));
+    addAudit(user, req.condoId ?? user.condoId, 'Encerrou outras sessões', `${texto} ${encerradas === 1 ? 'ativa' : 'ativas'}`);
+  }
+  res.json({ ok: true, encerradas });
+});
+
+app.post('/api/me/sessions/:jti/revoke', auth, (req: AuthedRequest, res) => {
+  const user = req.user!;
+  const jti = String(req.params.jti);
+  if (jti === req.jti) return res.status(400).json({ error: 'Use "Sair" para encerrar a sessão atual.' });
+  const sessao = db.prepare('SELECT jti, user_agent, ip FROM sessions WHERE jti = ? AND user_id = ? AND revoked = 0')
+    .get(jti, user.id) as { jti: string; user_agent: string | null; ip: string | null } | undefined;
+  if (!sessao) return res.status(404).json({ error: 'Sessão não encontrada ou já encerrada.' });
+  db.prepare('UPDATE sessions SET revoked = 1 WHERE jti = ?').run(jti);
+  const dispositivo = dispositivoDoUserAgent(sessao.user_agent);
+  addSecurityEvent(user.id, req.condoId ?? user.condoId, 'Sessão encerrada', dispositivo, sessao.ip ?? undefined);
+  addAudit(user, req.condoId ?? user.condoId, 'Encerrou sessão de dispositivo', dispositivo);
   res.json({ ok: true });
 });
 
@@ -657,9 +762,8 @@ app.post('/api/auth/2fa/verify', (req, res) => {
     if (totp.validate({ token: String(code).trim(), window: 1 }) === null) {
       return res.status(401).json({ error: 'Código inválido ou expirado.' });
     }
-    const jti = `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+    const jti = criarSessao(row.id, req);
     const token = jwt.sign({ sub: row.id, role: row.role, jti }, SECRET, { expiresIn: '12h' });
-    db.prepare('INSERT INTO sessions (jti, user_id, created, revoked) VALUES (?, ?, ?, 0)').run(jti, row.id, new Date().toISOString());
     const session = {
       userId: row.id, role: row.role, name: row.name,
       ...(row.kind ? { kind: row.kind as 'proprietario' | 'inquilino' } : {}),
@@ -668,6 +772,7 @@ app.post('/api/auth/2fa/verify', (req, res) => {
       condoId: row.condo_id,
     };
     addAudit({ name: row.name, role: row.role as Role }, row.condo_id, 'Confirmou verificação em duas etapas');
+    addSecurityEvent(row.id, row.condo_id, 'Login confirmado com 2FA', dispositivoDoUserAgent(req.header('user-agent')), clientIp(req));
     res.json({ token, session });
   } catch {
     res.status(401).json({ error: 'Sessão de verificação expirada. Entre novamente.' });
@@ -693,6 +798,7 @@ app.post('/api/me/2fa/enable', auth, (req: AuthedRequest, res) => {
   if (!validarCodigo2FA(req, code)) return res.status(401).json({ error: 'Código inválido ou expirado.' });
   db.prepare('UPDATE users SET two_factor_enabled = 1 WHERE id = ?').run(req.user!.id);
   addAudit(req.user!, req.condoId ?? req.user!.condoId,'Ativou verificação em duas etapas');
+  addSecurityEvent(req.user!.id, req.condoId ?? req.user!.condoId, 'Verificação em duas etapas ativada', undefined, clientIp(req));
   res.json({ ok: true, enabled: true });
 });
 
@@ -701,6 +807,7 @@ app.post('/api/me/2fa/disable', auth, (req: AuthedRequest, res) => {
   if (!validarCodigo2FA(req, code)) return res.status(401).json({ error: 'Código inválido ou expirado.' });
   db.prepare('UPDATE users SET two_factor_secret = NULL, two_factor_enabled = 0 WHERE id = ?').run(req.user!.id);
   addAudit(req.user!, req.condoId ?? req.user!.condoId,'Desativou verificação em duas etapas');
+  addSecurityEvent(req.user!.id, req.condoId ?? req.user!.condoId, 'Verificação em duas etapas desativada', undefined, clientIp(req));
   res.json({ ok: true, enabled: false });
 });
 
@@ -870,6 +977,7 @@ app.post('/api/users/:id/reset-password', auth, soAdmin, (req: AuthedRequest, re
   db.prepare('DELETE FROM recovery_codes WHERE user_id = ?').run(id);
   revogarSessoesDoUsuario(id);
   addAudit(req.user!, req.condoId ?? req.user!.condoId, 'Redefiniu senha de usuário', `${String(row.name)} · ${String(row.email)}`);
+  addSecurityEvent(id, String(row.condo_id), 'Senha redefinida pelo administrador', `Por ${req.user!.name}`, clientIp(req));
   res.json({ ok: true, nome: String(row.name), email: String(row.email), senhaTemporaria });
 });
 
@@ -878,6 +986,8 @@ app.delete('/api/users/:id', auth, soAdmin, (req: AuthedRequest, res) => {
   if (id === req.user!.id) return res.status(400).json({ error: 'Você não pode excluir sua própria conta.' });
   db.prepare('DELETE FROM push_subscriptions WHERE user_id = ?').run(id);
   db.prepare('DELETE FROM recovery_codes WHERE user_id = ?').run(id);
+  db.prepare('DELETE FROM sessions WHERE user_id = ?').run(id);
+  db.prepare('DELETE FROM security_events WHERE user_id = ?').run(id);
   db.prepare('DELETE FROM users WHERE id = ?').run(id);
   addAudit(req.user!, req.condoId ?? req.user!.condoId, 'Excluiu conta de usuário', id);
   res.status(204).end();
@@ -1074,6 +1184,8 @@ app.get('/api/me/data', auth, (req: AuthedRequest, res) => {
     const itens = linhas.map((l) => JSON.parse(l.data) as Record<string, unknown>).filter(pertence);
     if (itens.length) dados[collection] = itens;
   }
+  dados.eventosSeguranca = db.prepare('SELECT action AS acao, detail AS detalhe, ip, created_at AS em FROM security_events WHERE user_id = ? ORDER BY created_at DESC')
+    .all(u.id);
   res.json(dados);
 });
 
@@ -1083,6 +1195,7 @@ app.delete('/api/me/data', auth, (req: AuthedRequest, res) => {
   db.prepare('UPDATE sessions SET revoked = 1 WHERE user_id = ?').run(u.id);
   db.prepare('DELETE FROM push_subscriptions WHERE user_id = ?').run(u.id);
   db.prepare('DELETE FROM recovery_codes WHERE user_id = ?').run(u.id);
+  db.prepare('DELETE FROM security_events WHERE user_id = ?').run(u.id);
   addAudit(u, req.condoId ?? u.condoId, 'Solicitou exclusão de dados', u.email);
   res.json({ ok: true });
 });
