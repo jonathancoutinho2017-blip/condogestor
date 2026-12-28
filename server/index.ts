@@ -5,6 +5,7 @@ import jwt from 'jsonwebtoken';
 import * as OTPAuth from 'otpauth';
 import * as webpush from 'web-push';
 import { DatabaseSync } from 'node:sqlite';
+import { createHash, randomInt } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { accounts, condo, condominios, seed } from '../src/data';
@@ -14,6 +15,7 @@ import { TAMANHO_MAX_ANEXO, anexoVisivelPara, podeEnviarAnexo, tamanhoEmBytes, v
 import type { Attachment, Charge, ChargeAviso, ChargeEvento, ChargeItem, ChatMessage, Doc, Invite, Movement, PixKeyType, Reservation, Role, Setting, Unit } from '../src/types';
 import { encargosCobranca, fmtBRL, nowTime, todayISO, vencimentoDaCompetencia } from '../src/utils';
 import { planejarAvisosCobranca } from '../src/avisos';
+import { CODIGO_RECUPERACAO_TAMANHO, CODIGOS_RECUPERACAO, formatarCodigoRecuperacao, normalizarCodigoRecuperacao } from '../src/recuperacao';
 
 const PORT = Number(process.env.PORT || 3001);
 const SECRET = process.env.JWT_SECRET || 'condogestor-desenvolvimento-troque-em-producao';
@@ -74,6 +76,14 @@ db.exec(`
     subscription TEXT NOT NULL,
     PRIMARY KEY (user_id, condo_id)
   );
+  CREATE TABLE IF NOT EXISTS recovery_codes (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    code_hash TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    used_at TEXT
+  );
+  CREATE INDEX IF NOT EXISTS idx_recovery_user ON recovery_codes(user_id);
   CREATE INDEX IF NOT EXISTS idx_records_condo ON records(condo_id, collection);
 `);
 
@@ -291,6 +301,42 @@ function addAudit(user: { name: string; role: Role }, condoId: string, action: s
   db.prepare('INSERT INTO audit (id, condo_id, user_name, role, action, detail, date, time) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
     .run(`${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, condoId, user.name, user.role, action, detail ?? null, date, time);
 }
+
+// ----- Recuperação de senha sem e-mail: códigos de uso único e redefinição pelo administrador -----
+// Alfabeto sem caracteres ambíguos (0/O, 1/I/L): 31 símbolos (~4,95 bits por caractere).
+const ALFABETO_RECUPERACAO = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+const hashCodigoRecuperacao = (userId: string, codigo: string) =>
+  createHash('sha256').update(`${userId}:${normalizarCodigoRecuperacao(codigo)}`).digest('hex');
+
+function gerarSenhaAleatoria(tamanho: number) {
+  return Array.from({ length: tamanho }, () => ALFABETO_RECUPERACAO[randomInt(ALFABETO_RECUPERACAO.length)]).join('');
+}
+
+/** Substitui os códigos do usuário por um novo lote; apenas os hashes são gravados no banco. */
+function gerarCodigosRecuperacao(userId: string): string[] {
+  const agora = new Date().toISOString();
+  const codigos: string[] = [];
+  const inserir = db.prepare('INSERT INTO recovery_codes (id, user_id, code_hash, created_at) VALUES (?, ?, ?, ?)');
+  db.exec('BEGIN');
+  try {
+    db.prepare('DELETE FROM recovery_codes WHERE user_id = ?').run(userId);
+    while (codigos.length < CODIGOS_RECUPERACAO) {
+      const bruto = gerarSenhaAleatoria(CODIGO_RECUPERACAO_TAMANHO);
+      if (codigos.includes(bruto)) continue;
+      codigos.push(bruto);
+      inserir.run(`rec-${Date.now()}-${codigos.length}-${randomInt(1_000_000_000)}`, userId, hashCodigoRecuperacao(userId, bruto), agora);
+    }
+    db.exec('COMMIT');
+  } catch (e) {
+    try { db.exec('ROLLBACK'); } catch { /* transação já encerrada */ }
+    throw e;
+  }
+  return codigos.map(formatarCodigoRecuperacao);
+}
+
+const revogarSessoesDoUsuario = (userId: string) => {
+  db.prepare('UPDATE sessions SET revoked = 1 WHERE user_id = ?').run(userId);
+};
 
 const ehGestor = (user: NonNullable<AuthedRequest['user']>) => user.role === 'sindico' || user.role === 'admin';
 const unidadeDoUsuario = (user: NonNullable<AuthedRequest['user']>) =>
@@ -542,6 +588,57 @@ app.post('/api/me/password', auth, (req: AuthedRequest, res) => {
   res.json({ ok: true });
 });
 
+app.get('/api/me/recovery-codes', auth, (req: AuthedRequest, res) => {
+  const linha = db.prepare('SELECT COUNT(*) AS n FROM recovery_codes WHERE user_id = ? AND used_at IS NULL')
+    .get(req.user!.id) as { n: number };
+  res.json({ total: CODIGOS_RECUPERACAO, restantes: Number(linha.n) });
+});
+
+app.post('/api/me/recovery-codes', auth, (req: AuthedRequest, res) => {
+  const user = req.user!;
+  const senhaAtual = String(req.body?.senhaAtual ?? '');
+  if (!senhaAtual) return res.status(400).json({ error: 'Informe sua senha atual para gerar os códigos.' });
+  if (!rateLimit(`recuperacao-gerar:${user.id}`, 10, 15 * 60 * 1000)) {
+    return res.status(429).json({ error: 'Muitas gerações de códigos. Tente novamente em 15 minutos.' });
+  }
+  const row = db.prepare('SELECT password_hash FROM users WHERE id = ?').get(user.id) as { password_hash: string } | undefined;
+  if (!row || !bcrypt.compareSync(senhaAtual, row.password_hash)) {
+    return res.status(401).json({ error: 'Senha atual incorreta.' });
+  }
+  const codigos = gerarCodigosRecuperacao(user.id);
+  addAudit(user, req.condoId ?? user.condoId, 'Gerou códigos de recuperação', `${codigos.length} códigos de uso único`);
+  res.status(201).json({ codigos, total: codigos.length });
+});
+
+/** Redefinição de senha com código de recuperação: sem e-mail, com limite de tentativas e revogação de sessões. */
+app.post('/api/auth/recover', (req, res) => {
+  const { email, codigo, novaSenha } = req.body as { email?: string; codigo?: string; novaSenha?: string };
+  const identificador = String(email ?? '').trim().toLowerCase();
+  const codigoNormalizado = normalizarCodigoRecuperacao(String(codigo ?? ''));
+  const senha = String(novaSenha ?? '');
+  if (!identificador || !codigoNormalizado || senha.length < 6) {
+    return res.status(400).json({ error: 'Informe e-mail, código de recuperação e nova senha com ao menos 6 caracteres.' });
+  }
+  if (!rateLimit(`recuperar:${clientIp(req)}:${identificador}`, 5, 15 * 60 * 1000)) {
+    return res.status(429).json({ error: 'Muitas tentativas de recuperação. Tente novamente em 15 minutos.' });
+  }
+  const row = db.prepare('SELECT * FROM users WHERE email = ?').get(identificador) as Record<string, string | number> | undefined;
+  const codigoValido = !!row && Number(row.active) === 1 && codigoNormalizado.length === CODIGO_RECUPERACAO_TAMANHO
+    && !!db.prepare('SELECT 1 AS ok FROM recovery_codes WHERE user_id = ? AND code_hash = ? AND used_at IS NULL')
+      .get(String(row.id), hashCodigoRecuperacao(String(row.id), codigoNormalizado));
+  if (!row || !codigoValido) {
+    if (row) addAudit({ name: String(row.name), role: row.role as Role }, String(row.condo_id), 'Falha na recuperação de senha', `Código inválido · ${identificador}`);
+    return res.status(401).json({ error: 'E-mail ou código de recuperação inválidos.' });
+  }
+  db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(bcrypt.hashSync(senha, 10), String(row.id));
+  // Após o uso, todos os códigos do lote são descartados; o usuário deve gerar novos códigos ao entrar.
+  db.prepare('DELETE FROM recovery_codes WHERE user_id = ?').run(String(row.id));
+  revogarSessoesDoUsuario(String(row.id));
+  rateAttempts.delete(`login:${clientIp(req)}:${identificador}`);
+  addAudit({ name: String(row.name), role: row.role as Role }, String(row.condo_id), 'Redefiniu a senha com código de recuperação', identificador);
+  res.json({ ok: true });
+});
+
 app.post('/api/auth/logout', auth, (req: AuthedRequest, res) => {
   if (req.jti) db.prepare('UPDATE sessions SET revoked = 1 WHERE jti = ?').run(req.jti);
   addAudit(req.user!, req.condoId ?? req.user!.condoId,'Encerrou sessão');
@@ -763,10 +860,24 @@ app.patch('/api/users/:id', auth, soAdmin, (req: AuthedRequest, res) => {
   res.json({ ok: true });
 });
 
+app.post('/api/users/:id/reset-password', auth, soAdmin, (req: AuthedRequest, res) => {
+  const id = String(req.params.id);
+  if (id === req.user!.id) return res.status(400).json({ error: "Use 'Minha conta' para alterar sua própria senha." });
+  const row = db.prepare('SELECT * FROM users WHERE id = ?').get(id) as Record<string, string | number> | undefined;
+  if (!row) return res.status(404).json({ error: 'Usuário não encontrado.' });
+  const senhaTemporaria = gerarSenhaAleatoria(10);
+  db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(bcrypt.hashSync(senhaTemporaria, 10), id);
+  db.prepare('DELETE FROM recovery_codes WHERE user_id = ?').run(id);
+  revogarSessoesDoUsuario(id);
+  addAudit(req.user!, req.condoId ?? req.user!.condoId, 'Redefiniu senha de usuário', `${String(row.name)} · ${String(row.email)}`);
+  res.json({ ok: true, nome: String(row.name), email: String(row.email), senhaTemporaria });
+});
+
 app.delete('/api/users/:id', auth, soAdmin, (req: AuthedRequest, res) => {
   const id = String(req.params.id);
   if (id === req.user!.id) return res.status(400).json({ error: 'Você não pode excluir sua própria conta.' });
   db.prepare('DELETE FROM push_subscriptions WHERE user_id = ?').run(id);
+  db.prepare('DELETE FROM recovery_codes WHERE user_id = ?').run(id);
   db.prepare('DELETE FROM users WHERE id = ?').run(id);
   addAudit(req.user!, req.condoId ?? req.user!.condoId, 'Excluiu conta de usuário', id);
   res.status(204).end();
@@ -914,21 +1025,27 @@ app.post('/api/admin/restore', auth, soAdmin, (req: AuthedRequest, res) => {
       condo_id = ?, active = ?, password_hash = COALESCE(?, password_hash),
       two_factor_secret = COALESCE(?, two_factor_secret), two_factor_enabled = ? WHERE id = ?`);
     const emailAtual = req.user!.email?.toLowerCase();
+    const limparCodigosRecuperacao = db.prepare('DELETE FROM recovery_codes WHERE user_id = ?');
     let usuariosRestaurados = 0;
     let indice = 0;
     for (const u of usuarios) {
       if (emailAtual && u.email === emailAtual) continue;
       indice += 1;
       const existente = buscarUsuario.get(u.email) as { id: string } | undefined;
+      let idRestaurado: string;
       if (existente) {
+        idRestaurado = existente.id;
         atualizarUsuario.run(u.name, u.role, u.kind ?? null, u.unit ?? null, u.block ?? null, condoId,
           u.active ? 1 : 0, u.passwordHash ?? null, u.twoFactorSecret ?? null, u.twoFactorEnabled ? 1 : 0, existente.id);
       } else {
-        inserirUsuario.run(`u-${Date.now()}-${indice}-${Math.random().toString(36).slice(2, 7)}`,
+        idRestaurado = `u-${Date.now()}-${indice}-${Math.random().toString(36).slice(2, 7)}`;
+        inserirUsuario.run(idRestaurado,
           u.email, u.name, u.role, u.kind ?? null, u.unit ?? null, u.block ?? null, condoId,
           u.passwordHash ?? bcrypt.hashSync('123456', 10), u.active ? 1 : 0,
           u.twoFactorSecret ?? null, u.twoFactorEnabled ? 1 : 0);
       }
+      // Códigos de recuperação não fazem parte do backup: invalida lotes antigos dos usuários restaurados.
+      limparCodigosRecuperacao.run(idRestaurado);
       usuariosRestaurados += 1;
     }
     db.exec('COMMIT');
@@ -965,6 +1082,7 @@ app.delete('/api/me/data', auth, (req: AuthedRequest, res) => {
   db.prepare('UPDATE users SET active = 0 WHERE id = ?').run(u.id);
   db.prepare('UPDATE sessions SET revoked = 1 WHERE user_id = ?').run(u.id);
   db.prepare('DELETE FROM push_subscriptions WHERE user_id = ?').run(u.id);
+  db.prepare('DELETE FROM recovery_codes WHERE user_id = ?').run(u.id);
   addAudit(u, req.condoId ?? u.condoId, 'Solicitou exclusão de dados', u.email);
   res.json({ ok: true });
 });

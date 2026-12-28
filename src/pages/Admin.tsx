@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ChangeEvent } from 'react';
 import {
-  Accessibility, Bell, Building, CheckCircle2, Cloud, CreditCard, Database,
+  Accessibility, Bell, Building, CheckCircle2, Cloud, Copy, CreditCard, Database,
   Download, Fingerprint, Globe, History, KeyRound, LayoutGrid, LifeBuoy, LockKeyhole,
   MapPin, Palette, Plus, Save, ScanLine, Settings, Shield, ShieldCheck, Smartphone,
   Sun, Timer, Upload, UserPlus, Users, WifiOff, type LucideIcon,
@@ -43,10 +43,11 @@ const PLANOS = [
 ];
 
 export function AdminPage() {
-  const { state, log, notify, activeCondoId, setActiveCondo, createUser, updateUser, deleteUser, exportCondoBackup, restoreCondoBackup, savePaymentSettings, runPaymentReminders } = useApp();
+  const { state, session, log, notify, activeCondoId, setActiveCondo, createUser, updateUser, deleteUser, resetUserPassword, exportCondoBackup, restoreCondoBackup, savePaymentSettings, runPaymentReminders } = useApp();
   const [novoUsuario, setNovoUsuario] = useState(false);
   const inputBackup = useRef<HTMLInputElement>(null);
   const [backupPendente, setBackupPendente] = useState<{ nome: string; info: string; snapshot: unknown } | null>(null);
+  const [senhaRedefinida, setSenhaRedefinida] = useState<{ nome: string; email: string; senhaTemporaria: string } | null>(null);
   const condominioAtual = condominios.find((c) => c.id === (activeCondoId ?? 'c-1'));
 
   const lerBackup = async (e: ChangeEvent<HTMLInputElement>) => {
@@ -404,6 +405,9 @@ export function AdminPage() {
                 <div className="flex items-center gap-2">
                   <Badge tone={u.role === 'admin' ? 'violet' : u.role === 'sindico' ? 'blue' : 'slate'}>{ROLE_LABEL[u.role]}</Badge>
                   <Badge tone={u.active ? 'green' : 'red'}>{u.active ? 'Ativo' : 'Inativo'}</Badge>
+                  {u.id !== session?.userId && (
+                    <Button size="sm" variant="ghost" icon={<KeyRound size={14} />} onClick={async () => { const res = await resetUserPassword(u.id); if (res) setSenhaRedefinida(res); }}>Redefinir senha</Button>
+                  )}
                   <Button size="sm" variant="ghost" onClick={() => updateUser(u.id, { active: !u.active })}>{u.active ? 'Desativar' : 'Ativar'}</Button>
                   <Button size="sm" variant="ghost" onClick={() => deleteUser(u.id)}>Excluir</Button>
                 </div>
@@ -482,6 +486,29 @@ export function AdminPage() {
       </Modal>
 
       <Modal
+        open={!!senhaRedefinida}
+        onClose={() => setSenhaRedefinida(null)}
+        title="Senha redefinida"
+        subtitle={senhaRedefinida ? `${senhaRedefinida.nome} · ${senhaRedefinida.email}` : undefined}
+        footer={<>
+          <Button variant="secondary" icon={<Copy size={15} />} onClick={async () => {
+            if (!senhaRedefinida) return;
+            if (!navigator.clipboard) { notify('Área de transferência indisponível neste navegador.', 'error'); return; }
+            try { await navigator.clipboard.writeText(senhaRedefinida.senhaTemporaria); notify('Senha temporária copiada.', 'info'); } catch { notify('Não foi possível copiar a senha.', 'error'); }
+          }}>Copiar senha</Button>
+          <Button onClick={() => setSenhaRedefinida(null)}>Concluir</Button>
+        </>}
+      >
+        {senhaRedefinida && (
+          <div className="space-y-3">
+            <p className="text-sm leading-relaxed text-slate-600">Informe a senha temporária ao usuário por um canal seguro. Ela é exibida apenas uma vez.</p>
+            <div className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-center font-mono text-lg font-bold tracking-wider text-slate-900">{senhaRedefinida.senhaTemporaria}</div>
+            <p className="text-xs leading-relaxed text-slate-500">As sessões abertas e os códigos de recuperação anteriores deste usuário foram invalidados. No próximo acesso, oriente-o a trocar a senha em Minha conta.</p>
+          </div>
+        )}
+      </Modal>
+
+      <Modal
         open={!!backupPendente}
         onClose={() => setBackupPendente(null)}
         title="Restaurar backup do condomínio"
@@ -510,7 +537,7 @@ export function AdminPage() {
 
 const RECURSOS_SEGURANCA: { titulo: string; descricao: string; icon: LucideIcon }[] = [
   { titulo: 'Login seguro', descricao: 'Autenticação com credenciais criptografadas e bloqueio por tentativas.', icon: LockKeyhole },
-  { titulo: 'Recuperação de senha', descricao: 'Fluxo controlado por e-mail com tokens de uso único e validade curta.', icon: KeyRound },
+  { titulo: 'Recuperação de senha', descricao: 'Códigos de uso único gerados pelo próprio usuário e redefinição assistida pelo administrador, sem depender de e-mail.', icon: KeyRound },
   { titulo: 'Autenticação em dois fatores', descricao: 'Camada extra de proteção por código temporário para contas sensíveis.', icon: Fingerprint },
   { titulo: 'Permissões por função', descricao: 'Síndico, morador, porteiro, prestador e admin com acessos separados.', icon: Shield },
   { titulo: 'Auditoria', descricao: 'Registro de ações com usuário, papel, data e hora de cada operação.', icon: History },

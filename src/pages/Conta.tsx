@@ -1,6 +1,7 @@
-import { useState } from 'react';
-import { Building2, Download, KeyRound, Mail, ShieldCheck, Trash2, UserRound } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { Building2, Copy, Download, KeyRound, LifeBuoy, Mail, ShieldCheck, Trash2, UserRound } from 'lucide-react';
 import { condominios } from '../data';
+import { CODIGOS_RECUPERACAO } from '../recuperacao';
 import { useApp } from '../store';
 import { Badge, Button, Card, Field, Modal, PageHeader, inputClass } from '../ui';
 
@@ -10,12 +11,23 @@ const ROLE_LABEL: Record<string, string> = {
 };
 
 export function ContaPage() {
-  const { session, changePassword, exportMyData, requestDataDeletion } = useApp();
+  const { session, changePassword, exportMyData, requestDataDeletion, recoveryCodeStatus, generateRecoveryCodes, notify } = useApp();
   const [confirmarExclusao, setConfirmarExclusao] = useState(false);
   const [senhaAtual, setSenhaAtual] = useState('');
   const [novaSenha, setNovaSenha] = useState('');
   const [confirmarSenha, setConfirmarSenha] = useState('');
   const [salvando, setSalvando] = useState(false);
+  const [statusCodigos, setStatusCodigos] = useState<{ total: number; restantes: number } | null>(null);
+  const [modalCodigos, setModalCodigos] = useState(false);
+  const [senhaConfirmacao, setSenhaConfirmacao] = useState('');
+  const [codigosGerados, setCodigosGerados] = useState<string[] | null>(null);
+  const [gerando, setGerando] = useState(false);
+
+  useEffect(() => {
+    let ativo = true;
+    void recoveryCodeStatus().then((res) => { if (ativo) setStatusCodigos(res); });
+    return () => { ativo = false; };
+  }, [recoveryCodeStatus]);
 
   const salvar = async () => {
     setSalvando(true);
@@ -28,7 +40,44 @@ export function ContaPage() {
     }
   };
 
+  const abrirCodigos = () => {
+    setSenhaConfirmacao('');
+    setCodigosGerados(null);
+    setModalCodigos(true);
+  };
+
+  const fecharCodigos = () => {
+    setModalCodigos(false);
+    setSenhaConfirmacao('');
+    setCodigosGerados(null);
+  };
+
+  const gerarCodigos = async () => {
+    setGerando(true);
+    const codigos = await generateRecoveryCodes(senhaConfirmacao);
+    setGerando(false);
+    if (!codigos) return;
+    setCodigosGerados(codigos);
+    setSenhaConfirmacao('');
+    setStatusCodigos(await recoveryCodeStatus());
+  };
+
+  const copiarCodigos = async () => {
+    if (!codigosGerados) return;
+    if (!navigator.clipboard) {
+      notify('Área de transferência indisponível neste navegador.', 'error');
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(codigosGerados.join('\n'));
+      notify('Códigos copiados para a área de transferência.', 'info');
+    } catch {
+      notify('Não foi possível copiar os códigos.', 'error');
+    }
+  };
+
   const condominio = condominios.find((c) => c.id === session?.condoId);
+  const restantes = statusCodigos?.restantes ?? 0;
 
   return (
     <div className="space-y-5">
@@ -67,6 +116,26 @@ export function ContaPage() {
       </Card>
 
       <Card className="p-5">
+        <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <span className="grid h-9 w-9 place-items-center rounded-xl bg-amber-50 text-amber-600"><LifeBuoy size={18} /></span>
+            <div>
+              <h2 className="text-sm font-bold text-slate-900">Códigos de recuperação</h2>
+              <p className="text-xs text-slate-500">Redefina sua senha na tela de login sem depender de e-mail.</p>
+            </div>
+          </div>
+          <Badge tone={restantes > 0 ? 'green' : 'amber'}>
+            {statusCodigos ? `${restantes} de ${statusCodigos.total || CODIGOS_RECUPERACAO} disponíveis` : 'Consultando...'}
+          </Badge>
+        </div>
+        <p className="mb-4 max-w-2xl text-xs leading-relaxed text-slate-500">
+          Gere {CODIGOS_RECUPERACAO} códigos de uso único. Use um deles em “Esqueci minha senha” para definir uma nova senha.
+          Os códigos são exibidos uma única vez e apenas os hashes ficam armazenados. Ao usar um código, todos os códigos do lote são descartados; ao gerar novos, os anteriores perdem a validade.
+        </p>
+        <Button variant="secondary" icon={<KeyRound size={15} />} onClick={abrirCodigos}>Gerar novos códigos</Button>
+      </Card>
+
+      <Card className="p-5">
         <div className="mb-4 flex items-center gap-2">
           <span className="grid h-9 w-9 place-items-center rounded-xl bg-emerald-50 text-emerald-600"><ShieldCheck size={18} /></span>
           <div>
@@ -88,6 +157,37 @@ export function ContaPage() {
         footer={<><Button variant="secondary" onClick={() => setConfirmarExclusao(false)}>Cancelar</Button><Button variant="danger" onClick={async () => { if (await requestDataDeletion()) setConfirmarExclusao(false); }}>Confirmar exclusão</Button></>}
       >
         <p className="text-sm leading-relaxed text-slate-600">A solicitação fica registrada na auditoria e a conta deixa de permitir acesso imediatamente. Em uma instalação real, esta ação acionaria o fluxo formal de exclusão de dados previsto na política de privacidade.</p>
+      </Modal>
+
+      <Modal
+        open={modalCodigos}
+        onClose={fecharCodigos}
+        title={codigosGerados ? 'Seus novos códigos de recuperação' : 'Gerar códigos de recuperação'}
+        subtitle={codigosGerados ? 'Guarde-os agora: eles não serão exibidos novamente.' : 'Confirme sua senha atual para gerar um novo lote.'}
+        footer={codigosGerados
+          ? <><Button variant="secondary" icon={<Copy size={15} />} onClick={() => { void copiarCodigos(); }}>Copiar códigos</Button><Button onClick={fecharCodigos}>Concluir</Button></>
+          : <><Button variant="secondary" onClick={fecharCodigos}>Cancelar</Button><Button icon={<KeyRound size={15} />} disabled={gerando || !senhaConfirmacao} onClick={() => { void gerarCodigos(); }}>{gerando ? 'Gerando...' : 'Gerar códigos'}</Button></>}
+      >
+        {codigosGerados ? (
+          <div className="space-y-4">
+            <div className="grid grid-cols-2 gap-2 rounded-2xl border border-slate-200 bg-slate-50 p-4 font-mono text-sm font-semibold tracking-wider text-slate-800">
+              {codigosGerados.map((c) => <span key={c}>{c}</span>)}
+            </div>
+            <p className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2.5 text-xs leading-relaxed text-amber-800">
+              Cada código pode ser usado uma única vez em “Esqueci minha senha”. Guarde-os em local seguro, fora deste dispositivo.
+              Se você perder os códigos, peça ao administrador para redefinir sua senha.
+            </p>
+          </div>
+        ) : (
+          <div className="space-y-4">
+            <Field label="Senha atual">
+              <input type="password" className={inputClass} value={senhaConfirmacao} onChange={(e) => setSenhaConfirmacao(e.target.value)} autoComplete="current-password" autoFocus />
+            </Field>
+            <p className="rounded-xl bg-slate-50 px-3 py-2.5 text-xs leading-relaxed text-slate-500">
+              Serão gerados {CODIGOS_RECUPERACAO} códigos novos. Quaisquer códigos anteriores ainda não usados deixarão de funcionar.
+            </p>
+          </div>
+        )}
       </Modal>
     </div>
   );

@@ -4,7 +4,8 @@ import { accounts, condo } from '../data';
 import { useNav } from '../nav';
 import { useApp } from '../store';
 import type { Session } from '../types';
-import { Avatar, Badge, Button, Card, Field, inputClass } from '../ui';
+import { Avatar, Badge, Button, Card, Field, Modal, inputClass } from '../ui';
+import { codigoRecuperacaoValido } from '../recuperacao';
 
 const roleLabel = (a: Session) =>
   a.role === 'sindico' ? 'Síndico' :
@@ -14,7 +15,7 @@ const roleLabel = (a: Session) =>
   a.kind === 'proprietario' ? 'Morador · Proprietário' : 'Morador · Inquilino';
 
 export function LoginPage() {
-  const { login, verifyTwoFactor, notify, busy } = useApp();
+  const { login, verifyTwoFactor, recoverPassword, notify, busy } = useApp();
   const { navigate } = useNav();
   const [selected, setSelected] = useState(accounts[1]);
   const [email, setEmail] = useState(accounts[1].email);
@@ -22,6 +23,51 @@ export function LoginPage() {
   const [show, setShow] = useState(false);
   const [etapa, setEtapa] = useState<'login' | 'codigo'>('login');
   const [codigo, setCodigo] = useState('');
+  const [recuperar, setRecuperar] = useState(false);
+  const [emailRec, setEmailRec] = useState('');
+  const [codigoRec, setCodigoRec] = useState('');
+  const [novaSenhaRec, setNovaSenhaRec] = useState('');
+  const [confirmarRec, setConfirmarRec] = useState('');
+  const [erroRec, setErroRec] = useState('');
+  const [enviandoRec, setEnviandoRec] = useState(false);
+
+  const abrirRecuperacao = () => {
+    setEmailRec(email.trim());
+    setCodigoRec('');
+    setNovaSenhaRec('');
+    setConfirmarRec('');
+    setErroRec('');
+    setRecuperar(true);
+  };
+
+  const recuperarSenha = async () => {
+    setErroRec('');
+    if (!emailRec.trim() || !codigoRecuperacaoValido(codigoRec)) {
+      setErroRec('Informe o e-mail e um código de recuperação válido (10 caracteres).');
+      return;
+    }
+    if (novaSenhaRec.length < 6) {
+      setErroRec('A nova senha deve ter ao menos 6 caracteres.');
+      return;
+    }
+    if (novaSenhaRec !== confirmarRec) {
+      setErroRec('A confirmação não confere com a nova senha.');
+      return;
+    }
+    setEnviandoRec(true);
+    const res = await recoverPassword(emailRec.trim(), codigoRec, novaSenhaRec);
+    setEnviandoRec(false);
+    if (!res.ok) {
+      setErroRec(res.message);
+      return;
+    }
+    setRecuperar(false);
+    setEmail(emailRec.trim());
+    setPassword('');
+    setEtapa('login');
+    setCodigo('');
+    notify(res.message, 'info');
+  };
 
   const selectAccount = (a: typeof accounts[number]) => {
     setSelected(a);
@@ -131,7 +177,7 @@ export function LoginPage() {
               <Button type="submit" size="lg" className="w-full" disabled={busy || (etapa === 'codigo' && codigo.length !== 6)} icon={<ArrowRight size={17} />}>{busy ? 'Verificando...' : etapa === 'login' ? 'Entrar no CondoGestor' : 'Confirmar código'}</Button>
             </form>
             {etapa === 'login' ? <div className="mt-4 flex items-center justify-between text-[11px]">
-              <button type="button" onClick={() => { setPassword('123456'); notify('Senha redefinida para 123456 nesta demonstração.', 'info'); }} className="flex items-center gap-1 font-semibold text-brand-600 hover:underline"><KeyRound size={13} /> Esqueci minha senha</button>
+              <button type="button" onClick={abrirRecuperacao} className="flex items-center gap-1 font-semibold text-brand-600 hover:underline"><KeyRound size={13} /> Esqueci minha senha</button>
               <span className="flex items-center gap-1 text-slate-400"><LockKeyhole size={12} /> Acesso protegido</span>
             </div> : (
               <button type="button" onClick={() => { setEtapa('login'); setCodigo(''); }} className="mt-4 text-[11px] font-semibold text-brand-600 hover:underline">← Voltar para o login</button>
@@ -140,6 +186,40 @@ export function LoginPage() {
           <p className="mt-5 text-center text-[11px] leading-relaxed text-slate-400">Ao continuar, você concorda com a Política de Privacidade e o tratamento de dados conforme a LGPD.</p>
         </div>
       </div>
+
+      <Modal
+        open={recuperar}
+        onClose={() => setRecuperar(false)}
+        title="Recuperar acesso"
+        subtitle="Redefina sua senha com um código de recuperação, sem depender de e-mail."
+        footer={<>
+          <Button variant="secondary" onClick={() => setRecuperar(false)}>Cancelar</Button>
+          <Button icon={<KeyRound size={15} />} onClick={() => { void recuperarSenha(); }} disabled={enviandoRec}>{enviandoRec ? 'Redefinindo...' : 'Redefinir senha'}</Button>
+        </>}
+      >
+        <div className="space-y-4">
+          <Field label="E-mail">
+            <input type="email" value={emailRec} onChange={(e) => setEmailRec(e.target.value)} className={inputClass} placeholder="seu@email.com" autoComplete="username" />
+          </Field>
+          <Field label="Código de recuperação" hint="Um dos códigos de uso único gerados em Minha conta (formato XXXXX-XXXXX).">
+            <input value={codigoRec} onChange={(e) => setCodigoRec(e.target.value.toUpperCase().slice(0, 11))} className={`${inputClass} font-mono tracking-wider`} placeholder="XXXXX-XXXXX" autoComplete="one-time-code" />
+          </Field>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Field label="Nova senha" hint="Mínimo de 6 caracteres">
+              <input type="password" value={novaSenhaRec} onChange={(e) => setNovaSenhaRec(e.target.value)} className={inputClass} autoComplete="new-password" />
+            </Field>
+            <Field label="Confirmar nova senha">
+              <input type="password" value={confirmarRec} onChange={(e) => setConfirmarRec(e.target.value)} className={inputClass} autoComplete="new-password" />
+            </Field>
+          </div>
+          {erroRec && <p role="alert" className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700">{erroRec}</p>}
+          <p className="rounded-xl bg-slate-50 px-3 py-2.5 text-[11px] leading-relaxed text-slate-500">
+            Cada código pode ser usado uma vez e, ao redefinir a senha, todos os códigos do lote são descartados e as sessões abertas são encerradas.
+            Se a verificação em duas etapas estiver ativa, o aplicativo autenticador continuará sendo solicitado no login.
+            Não tem códigos? Peça ao administrador para redefinir sua senha em Administração.
+          </p>
+        </div>
+      </Modal>
     </main>
   );
 }
