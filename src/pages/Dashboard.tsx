@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react';
 import {
-  AlertTriangle, ArrowRight, Banknote, BarChart3, Bell, Building2, CalendarDays, Car, CheckCircle2,
-  ChevronRight, ClipboardList, Clock, FileText, History, Landmark, LockKeyhole, Megaphone,
+  AlertTriangle, Banknote, BarChart3, Bell, Building2, CalendarDays, Car, CheckCircle2,
+  ChevronRight, ClipboardList, Clock, FileText, Landmark, LockKeyhole, Megaphone,
   MessageSquare, Package, QrCode, Settings, ShieldCheck, Siren, Users, Wallet, Wrench,
 } from 'lucide-react';
 import { condo } from '../data';
@@ -55,8 +55,10 @@ export function DashboardPage() {
   const monthRes = state.reservations.filter((r) => r.status === 'confirmada').length;
   const activeEmergencies = state.emergencies.filter((e) => e.status === 'ativa').length;
   const activeInvites = state.invites.filter((i) => i.status === 'ativo').length;
-  const entries = state.movements.filter((m) => m.data === T && m.tipo === 'entrada').length;
-  const exits = state.movements.filter((m) => m.data === T && m.tipo === 'saída').length;
+  const retiradasHoje = state.packages.filter((p) => p.status === 'retirado' && p.retiradoEm === T).length;
+  const aguardando = state.packages
+    .filter((p) => p.status === 'aguardando')
+    .sort((a, b) => b.recebidoEm.localeCompare(a.recebidoEm));
   const expenses = state.expenses.reduce((s, e) => s + e.valor, 0);
   // Receita realizada = cobranças confirmadas pelo síndico/admin; vencidas alimentam a inadimplência.
   const chargesValidas = state.charges.filter((c) => c.status !== 'cancelado');
@@ -74,7 +76,7 @@ export function DashboardPage() {
 
       {!online && (
         <div className="flex flex-wrap items-center gap-2 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-800">
-          <Wrench size={15} /> <strong>Modo offline:</strong> você pode registrar movimentações normalmente. Os dados serão sincronizados quando a internet voltar.
+          <Wrench size={15} /> <strong>Modo offline:</strong> você pode continuar usando o aplicativo normalmente. Os registros serão sincronizados quando a internet voltar.
           {state.queue.length > 0 && <span className="ml-auto font-semibold">{state.queue.length} registro(s) pendente(s)</span>}
         </div>
       )}
@@ -174,7 +176,7 @@ export function DashboardPage() {
               <div className="px-4 py-3.5"><SectionTitle title="Agenda da portaria" /></div>
               <Row icon={<QrCode size={16} />} title="Convites ativos" subtitle="QR Codes válidos" right={<Badge tone="blue">{activeInvites}</Badge>} onClick={() => navigate('convites')} />
               <Row icon={<Package size={16} />} title="Encomendas aguardando" subtitle="Retirada na portaria" right={<Badge tone="green">{pendingPkg}</Badge>} onClick={() => navigate('encomendas')} />
-              <Row icon={<History size={16} />} title="Movimentações de hoje" subtitle="Entradas e saídas registradas" right={<Badge tone="slate">{entries + exits}</Badge>} onClick={() => navigate('movimentacoes')} />
+              <Row icon={<Siren size={16} />} title="Alertas de emergência ativos" subtitle="Acompanhe e encerre após o atendimento" right={<Badge tone={activeEmergencies ? 'red' : 'slate'}>{activeEmergencies}</Badge>} onClick={() => navigate('emergencias')} />
             </Card>
           </div>
         </>
@@ -183,10 +185,10 @@ export function DashboardPage() {
       {role === 'porteiro' && (
         <>
           <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-            <StatCard label="Entradas hoje" value={entries} hint="Registradas na portaria" icon={<ArrowRight size={18} />} tone="green" />
-            <StatCard label="Saídas hoje" value={exits} hint="Registradas na portaria" icon={<History size={18} />} tone="blue" />
-            <StatCard label="Convites ativos" value={activeInvites} hint="QR Codes válidos" icon={<QrCode size={18} />} tone="violet" />
             <StatCard label="Encomendas pendentes" value={pendingPkg} hint="Aguardando retirada" icon={<Package size={18} />} tone="amber" />
+            <StatCard label="Retiradas hoje" value={retiradasHoje} hint="Entregues aos moradores" icon={<CheckCircle2 size={18} />} tone="green" />
+            <StatCard label="Convites ativos" value={activeInvites} hint="QR Codes válidos" icon={<QrCode size={18} />} tone="violet" />
+            <StatCard label="Alertas ativos" value={activeEmergencies} hint="Emergências em aberto" icon={<Siren size={18} />} tone="red" />
           </div>
           {activeEmergencies > 0 && (
             <Card className="flex items-center gap-3 border-rose-200 bg-rose-50 px-4 py-3">
@@ -201,16 +203,21 @@ export function DashboardPage() {
               <div className="grid grid-cols-2 gap-3">
                 <QuickCard icon={<QrCode size={20} />} title="Validar QR Code" subtitle="Ler convite do visitante" tone="blue" onClick={() => navigate('convites')} />
                 <QuickCard icon={<Users size={20} />} title="Visitante sem convite" subtitle="Cadastro manual" tone="violet" onClick={() => navigate('portaria')} />
-                <QuickCard icon={<Package size={20} />} title="Registrar encomenda" subtitle="Recebimento e assinatura" tone="green" onClick={() => navigate('encomendas')} />
+                <QuickCard icon={<Package size={20} />} title="Encomendas" subtitle="Retirada por ID do morador" tone="green" onClick={() => navigate('encomendas')} />
                 <QuickCard icon={<Car size={20} />} title="Registrar veículo" subtitle="Placa e vaga" tone="amber" onClick={() => navigate('veiculos')} />
               </div>
               <Button variant="secondary" className="mt-3 w-full" onClick={() => navigate('portaria')} icon={<ShieldCheck size={16} />}>Abrir painel completo da portaria</Button>
             </Card>
             <Card className="overflow-hidden">
-              <div className="px-4 py-3.5"><SectionTitle title="Últimas movimentações" /></div>
-              {state.movements.slice(0, 5).map((m) => (
-                <Row key={m.id} icon={m.tipo === 'entrada' ? <ArrowRight size={16} className="text-emerald-600" /> : <History size={16} className="text-blue-600" />} title={m.nome} subtitle={`${m.tipo} · ${m.via} · ${m.horario}`} right={<span className="shrink-0 text-[11px] text-slate-400">{m.unidade ?? '—'}</span>} />
-              ))}
+              <div className="flex items-center justify-between px-4 py-3.5">
+                <SectionTitle title="Encomendas aguardando retirada" />
+                <button onClick={() => navigate('encomendas')} className="flex items-center gap-1 text-xs font-semibold text-brand-600 hover:underline">Abrir <ChevronRight size={13} /></button>
+              </div>
+              {aguardando.length ? aguardando.slice(0, 5).map((p) => (
+                <Row key={p.id} icon={<Package size={16} className="text-amber-600" />} title={p.descricao} subtitle={`${p.unidade} · ${p.destinatario} · recebido em ${fmtShort(p.recebidoEm)}`} right={<span className="shrink-0 text-[11px] text-slate-400">Aguardando</span>} onClick={() => navigate('encomendas')} />
+              )) : (
+                <p className="px-4 pb-4 text-xs text-slate-500">Nenhuma encomenda aguardando retirada no momento.</p>
+              )}
             </Card>
           </div>
           <Card className="p-4">

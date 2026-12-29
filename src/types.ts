@@ -227,8 +227,30 @@ export interface Package {
   destinatario: string;
   recebidoEm: string;
   retiradoEm?: string;
+  /** Hora da retirada (HH:MM), complementa `retiradoEm`. */
+  retiradoHora?: string;
   status: 'aguardando' | 'retirado';
   entreguePor?: string;
+  /** Pessoa que retirou a encomenda (morador identificado pelo ID ou nome informado). */
+  retirante?: string;
+  /** Operador da portaria que confirmou a retirada. */
+  retiradoPor?: string;
+  /** Forma de identificação usada na retirada. */
+  retiradaVia?: 'id-morador' | 'nome' | 'assinatura';
+}
+
+/** ID pessoal do morador exibido no app (QR Code + código para digitação). */
+export interface ResidentIdInfo {
+  codigo: string;
+  payload: string;
+  unidade: string;
+  nome: string;
+}
+
+/** Resultado da leitura do ID do morador na portaria: quem foi identificado e o que está aguardando retirada. */
+export interface ResidentLookup {
+  morador: { nome: string; unidade: string };
+  encomendas: Package[];
 }
 
 export interface Movement {

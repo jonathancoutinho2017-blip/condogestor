@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Building2, Copy, Download, History, KeyRound, Laptop, LifeBuoy, LogOut, Mail, MonitorSmartphone, RefreshCw, ShieldCheck, Smartphone, Trash2, UserRound } from 'lucide-react';
+import { Building2, Copy, Download, History, KeyRound, Laptop, LifeBuoy, LogOut, Mail, MonitorSmartphone, QrCode, RefreshCw, ShieldCheck, Smartphone, Trash2, UserRound } from 'lucide-react';
 import { condominios } from '../data';
 import { CODIGOS_RECUPERACAO } from '../recuperacao';
 import { useApp } from '../store';
-import type { SecurityOverview, UserSession } from '../types';
+import type { ResidentIdInfo, SecurityOverview, UserSession } from '../types';
 import { fmtDateTime } from '../utils';
-import { Badge, Button, Card, Field, Modal, PageHeader, inputClass } from '../ui';
+import { Badge, Button, Card, Field, Modal, PageHeader, QRCode, inputClass } from '../ui';
 
 const ROLE_LABEL: Record<string, string> = {
   sindico: 'Síndico', morador: 'Morador', porteiro: 'Porteiro',
@@ -17,9 +17,11 @@ const ICONE_DISPOSITIVO = (dispositivo: string) => (/Android|iOS/i.test(disposit
 export function ContaPage() {
   const {
     session, changePassword, exportMyData, requestDataDeletion, recoveryCodeStatus, generateRecoveryCodes,
-    securityOverview, revokeSession, revokeOtherSessions, notify,
+    securityOverview, revokeSession, revokeOtherSessions, getResidentId, notify,
   } = useApp();
   const [confirmarExclusao, setConfirmarExclusao] = useState(false);
+  const [idMorador, setIdMorador] = useState<ResidentIdInfo | null>(null);
+  const [carregandoId, setCarregandoId] = useState(true);
   const [seguranca, setSeguranca] = useState<SecurityOverview | null>(null);
   const [carregandoSeguranca, setCarregandoSeguranca] = useState(true);
   const [revogando, setRevogando] = useState<string | null>(null);
@@ -47,6 +49,35 @@ export function ContaPage() {
     void carregarSeguranca();
     return () => { ativo = false; };
   }, [recoveryCodeStatus, carregarSeguranca]);
+
+  useEffect(() => {
+    if (session?.role !== 'morador') {
+      setIdMorador(null);
+      setCarregandoId(false);
+      return;
+    }
+    let ativo = true;
+    setCarregandoId(true);
+    void getResidentId().then((res) => {
+      if (!ativo) return;
+      setIdMorador(res);
+      setCarregandoId(false);
+    });
+    return () => { ativo = false; };
+  }, [session?.role, session?.userId, getResidentId]);
+
+  const copiarIdMorador = async (codigo: string) => {
+    if (!navigator.clipboard) {
+      notify('Área de transferência indisponível neste navegador.', 'error');
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(codigo);
+      notify('ID de morador copiado para a área de transferência.', 'info');
+    } catch {
+      notify('Não foi possível copiar o ID de morador.', 'error');
+    }
+  };
 
   const encerrarSessao = async (sessao: UserSession) => {
     setRevogando(sessao.id);
@@ -133,6 +164,51 @@ export function ContaPage() {
           <Building2 size={15} className="text-brand-500" /> {condominio?.nome ?? session?.condoId}
         </div>
       </Card>
+
+      {session?.role === 'morador' && (
+        <Card className="p-5">
+          <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
+            <div className="flex items-center gap-2">
+              <span className="grid h-9 w-9 place-items-center rounded-xl bg-emerald-50 text-emerald-600"><QrCode size={18} /></span>
+              <div>
+                <h2 className="text-sm font-bold text-slate-900">Meu ID de morador</h2>
+                <p className="text-xs text-slate-500">Apresente na portaria para retirar encomendas sem assinatura.</p>
+              </div>
+            </div>
+            {idMorador && <Badge tone="green">Unidade {idMorador.unidade || '—'}</Badge>}
+          </div>
+          {carregandoId && !idMorador ? (
+            <p className="rounded-xl bg-slate-50 px-3 py-3 text-xs text-slate-500">Carregando seu ID de morador...</p>
+          ) : idMorador ? (
+            <div className="flex flex-col items-center gap-5 sm:flex-row sm:items-start">
+              <div className="flex shrink-0 flex-col items-center gap-2 rounded-2xl border border-slate-200 bg-white p-3">
+                <QRCode value={idMorador.payload} size={168} />
+                <span className="text-[11px] font-semibold text-slate-500">QR Code pessoal</span>
+              </div>
+              <div className="min-w-0 flex-1 space-y-3">
+                <div>
+                  <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">Código para digitação manual</p>
+                  <p className="mt-1 font-mono text-2xl font-extrabold tracking-widest text-brand-950">{idMorador.codigo}</p>
+                </div>
+                <p className="max-w-xl text-xs leading-relaxed text-slate-500">
+                  Este código é pessoal e estável, não contém dados pessoais e é validado no servidor a cada retirada.
+                  Mostre o QR Code ou informe o código na portaria: o operador verá as encomendas aguardando retirada da sua
+                  unidade ({idMorador.unidade || '—'}) e confirmará a entrega sem pedir assinatura.
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  <Button variant="secondary" size="sm" icon={<Copy size={14} />} onClick={() => { void copiarIdMorador(idMorador.codigo); }}>Copiar código</Button>
+                </div>
+                <p className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] leading-relaxed text-amber-800">
+                  Não compartilhe o código com pessoas que não devem retirar encomendas em seu nome. Se outra pessoa for buscar,
+                  a portaria usa a retirada sem ID (nome ou assinatura).
+                </p>
+              </div>
+            </div>
+          ) : (
+            <p className="rounded-xl bg-rose-50 px-3 py-3 text-xs text-rose-700">Não foi possível carregar seu ID de morador agora. Recarregue a tela para tentar novamente.</p>
+          )}
+        </Card>
+      )}
 
       <Card className="p-5">
         <div className="mb-4 flex items-center gap-2">

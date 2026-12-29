@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { seed } from './data';
 import { TAMANHO_MAX_ANEXO, mimePermitidoPara, validarAnexo } from './anexos';
-import type { AppState, Attachment, AuditEntry, Charge, ChargePix, GenerateChargesResult, Invite, Item, ListKey, Movement, QueueItem, SecurityOverview, Session, Setting, User } from './types';
+import type { AppState, Attachment, AuditEntry, Charge, ChargePix, GenerateChargesResult, Invite, Item, ListKey, Package, QueueItem, ResidentIdInfo, ResidentLookup, SecurityOverview, Session, Setting, User } from './types';
 import { nowTime, todayISO, uid } from './utils';
 
 const STATE_KEY = 'condogestor.state.v1';
@@ -79,6 +79,9 @@ interface StoreValue {
   disableTwoFactor: (code: string) => Promise<boolean>;
   logout: () => void;
   validateInvite: (token: string) => Promise<{ ok: boolean; message: string }>;
+  getResidentId: () => Promise<ResidentIdInfo | null>;
+  lookupResidentId: (codigo: string) => Promise<{ ok: true; resultado: ResidentLookup } | { ok: false; message: string }>;
+  pickupByResidentId: (packageId: string, codigo: string) => Promise<{ ok: true; pacote: Package } | { ok: false; message: string }>;
   uploadFiles: (entidade: string, registroId: string, files: File[]) => Promise<number>;
   uploadAnexo: (entidade: string, registroId: string, arquivo: File, id?: string) => Promise<Attachment | null>;
   saveSignature: (entidade: string, registroId: string, nome: string, dataUrl: string) => Promise<boolean>;
@@ -608,19 +611,54 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
   const validateInvite = useCallback(async (token: string) => {
     try {
-      const data = await api<{ invite: Invite; movement: Movement }>('/invites/validate', {
+      const data = await api<{ invite: Invite }>('/invites/validate', {
         method: 'POST', body: JSON.stringify({ token }),
       });
       setState((s) => ({
         ...s,
         invites: s.invites.map((i) => (i.id === data.invite.id ? data.invite : i)),
-        movements: [data.movement, ...s.movements],
       }));
       return { ok: true, message: `Entrada liberada para ${data.invite.nome}.` };
     } catch (e) {
       return { ok: false, message: e instanceof Error ? e.message : 'Falha ao validar o convite.' };
     }
   }, []);
+
+  const getResidentId = useCallback(async () => {
+    try {
+      return await api<ResidentIdInfo>('/me/resident-id');
+    } catch (e) {
+      fail(e);
+      return null;
+    }
+  }, [fail]);
+
+  const lookupResidentId = useCallback(async (codigo: string) => {
+    try {
+      const resultado = await api<ResidentLookup>('/resident-id/lookup', {
+        method: 'POST', body: JSON.stringify({ codigo }),
+      });
+      return { ok: true as const, resultado };
+    } catch (e) {
+      return { ok: false as const, message: e instanceof Error ? e.message : 'Falha ao consultar o ID de morador.' };
+    }
+  }, []);
+
+  const pickupByResidentId = useCallback(async (packageId: string, codigo: string) => {
+    try {
+      const data = await api<{ package: Package }>(`/packages/${encodeURIComponent(packageId)}/pickup-by-resident-id`, {
+        method: 'POST', body: JSON.stringify({ codigo }),
+      });
+      setState((s) => ({
+        ...s,
+        packages: s.packages.map((p) => (p.id === data.package.id ? data.package : p)),
+      }));
+      await refresh();
+      return { ok: true as const, pacote: data.package };
+    } catch (e) {
+      return { ok: false as const, message: e instanceof Error ? e.message : 'Falha ao confirmar a retirada.' };
+    }
+  }, [refresh]);
 
   const enqueue = useCallback((method: 'POST' | 'PATCH' | 'DELETE', collection: string, recordId: string, payload: unknown) => {
     setState((s) => ({
@@ -870,8 +908,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   }, [online]);
 
   const value = useMemo<StoreValue>(
-    () => ({ state, session: state.session, online, busy, syncing, demoRequired, demoKey, configLoading, twoFactorEnabled, activeCondoId, vapidPublicKey, pushEnabled, toasts, setDemoKey, setActiveCondo, createUser, updateUser, deleteUser, changePassword, recoveryCodeStatus, generateRecoveryCodes, recoverPassword, resetUserPassword, securityOverview, revokeSession, revokeOtherSessions, subscribePush, unsubscribePush, sendTestPush, exportMyData, requestDataDeletion, exportCondoBackup, restoreCondoBackup, savePaymentSettings, runPaymentReminders, generateCharges, chargeReservation, confirmCharge, cancelCharge, fetchChargePix, login, verifyTwoFactor, setupTwoFactor, enableTwoFactor, disableTwoFactor, logout, validateInvite, uploadFiles, uploadAnexo, saveSignature, add, update, remove, log, notify, sync, refresh, dismissToast }),
-    [state, online, busy, syncing, demoRequired, demoKey, configLoading, twoFactorEnabled, activeCondoId, vapidPublicKey, pushEnabled, toasts, setDemoKey, setActiveCondo, createUser, updateUser, deleteUser, changePassword, recoveryCodeStatus, generateRecoveryCodes, recoverPassword, resetUserPassword, securityOverview, revokeSession, revokeOtherSessions, subscribePush, unsubscribePush, sendTestPush, exportMyData, requestDataDeletion, exportCondoBackup, restoreCondoBackup, savePaymentSettings, runPaymentReminders, generateCharges, chargeReservation, confirmCharge, cancelCharge, fetchChargePix, login, verifyTwoFactor, setupTwoFactor, enableTwoFactor, disableTwoFactor, logout, validateInvite, uploadFiles, uploadAnexo, saveSignature, add, update, remove, log, notify, sync, refresh, dismissToast],
+    () => ({ state, session: state.session, online, busy, syncing, demoRequired, demoKey, configLoading, twoFactorEnabled, activeCondoId, vapidPublicKey, pushEnabled, toasts, setDemoKey, setActiveCondo, createUser, updateUser, deleteUser, changePassword, recoveryCodeStatus, generateRecoveryCodes, recoverPassword, resetUserPassword, securityOverview, revokeSession, revokeOtherSessions, subscribePush, unsubscribePush, sendTestPush, exportMyData, requestDataDeletion, exportCondoBackup, restoreCondoBackup, savePaymentSettings, runPaymentReminders, generateCharges, chargeReservation, confirmCharge, cancelCharge, fetchChargePix, login, verifyTwoFactor, setupTwoFactor, enableTwoFactor, disableTwoFactor, logout, validateInvite, getResidentId, lookupResidentId, pickupByResidentId, uploadFiles, uploadAnexo, saveSignature, add, update, remove, log, notify, sync, refresh, dismissToast }),
+    [state, online, busy, syncing, demoRequired, demoKey, configLoading, twoFactorEnabled, activeCondoId, vapidPublicKey, pushEnabled, toasts, setDemoKey, setActiveCondo, createUser, updateUser, deleteUser, changePassword, recoveryCodeStatus, generateRecoveryCodes, recoverPassword, resetUserPassword, securityOverview, revokeSession, revokeOtherSessions, subscribePush, unsubscribePush, sendTestPush, exportMyData, requestDataDeletion, exportCondoBackup, restoreCondoBackup, savePaymentSettings, runPaymentReminders, generateCharges, chargeReservation, confirmCharge, cancelCharge, fetchChargePix, login, verifyTwoFactor, setupTwoFactor, enableTwoFactor, disableTwoFactor, logout, validateInvite, getResidentId, lookupResidentId, pickupByResidentId, uploadFiles, uploadAnexo, saveSignature, add, update, remove, log, notify, sync, refresh, dismissToast],
   );
 
   return <StoreContext.Provider value={value}>{children}</StoreContext.Provider>;

@@ -10,9 +10,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { accounts, condo, condominios, seed } from '../src/data';
 import { gerarPixPayload } from '../src/pix';
-import { assinaturasDoPublico, planejarNotificacoesRotina, type EntradaPlanejamentoNotificacoes, type NotificacaoRotina } from '../src/notificacoes';
+import { assinaturasDoPublico, planejarNotificacoesRotina, unidadeDoCadastro, type EntradaPlanejamentoNotificacoes, type NotificacaoRotina } from '../src/notificacoes';
 import { TAMANHO_MAX_ANEXO, anexoVisivelPara, podeEnviarAnexo, tamanhoEmBytes, validarAnexo } from '../src/anexos';
-import type { Attachment, Charge, ChargeAviso, ChargeEvento, ChargeItem, ChatMessage, Doc, Invite, Movement, PixKeyType, Reservation, Role, Setting, Unit } from '../src/types';
+import { ALFABETO_ID_MORADOR, TAMANHO_CODIGO_MORADOR, formatarCodigoMorador, normalizarCodigoMorador, payloadQrMorador } from '../src/idMorador';
+import type { Attachment, Charge, ChargeAviso, ChargeEvento, ChargeItem, ChatMessage, Doc, Invite, Package, PixKeyType, Reservation, Role, Setting, Unit } from '../src/types';
 import { encargosCobranca, fmtBRL, nowTime, todayISO, vencimentoDaCompetencia } from '../src/utils';
 import { planejarAvisosCobranca } from '../src/avisos';
 import { CODIGO_RECUPERACAO_TAMANHO, CODIGOS_RECUPERACAO, formatarCodigoRecuperacao, normalizarCodigoRecuperacao } from '../src/recuperacao';
@@ -116,6 +117,9 @@ const colunasUsuario = (db.prepare('PRAGMA table_info(users)').all() as { name: 
 if (!colunasUsuario.includes('two_factor_secret')) db.exec('ALTER TABLE users ADD COLUMN two_factor_secret TEXT');
 if (!colunasUsuario.includes('two_factor_enabled')) db.exec('ALTER TABLE users ADD COLUMN two_factor_enabled INTEGER NOT NULL DEFAULT 0');
 if (!colunasUsuario.includes('active')) db.exec('ALTER TABLE users ADD COLUMN active INTEGER NOT NULL DEFAULT 1');
+// ID pessoal do morador para retirada de encomendas (único por condomínio; nulo para os demais perfis).
+if (!colunasUsuario.includes('codigo_morador')) db.exec('ALTER TABLE users ADD COLUMN codigo_morador TEXT');
+db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_users_codigo_morador ON users(condo_id, codigo_morador) WHERE codigo_morador IS NOT NULL');
 
 // Migração das sessões criadas antes do registro de IP/dispositivo (sessões ativas em Minha conta).
 const colunasSessoes = (db.prepare('PRAGMA table_info(sessions)').all() as { name: string }[]).map((c) => c.name);
@@ -297,7 +301,9 @@ const perms: Record<string, { create: Role[]; update: Role[]; remove: Role[] }> 
   reservations: { create: [...MANAGERS, 'morador'], update: [...MANAGERS, 'morador'], remove: MANAGERS },
   invites: { create: [...MANAGERS, 'morador', 'porteiro'], update: [...MANAGERS, 'morador', 'porteiro'], remove: MANAGERS },
   packages: { create: [...MANAGERS, 'porteiro'], update: [...MANAGERS, 'porteiro'], remove: MANAGERS },
-  movements: { create: [...MANAGERS, 'porteiro'], update: MANAGERS, remove: MANAGERS },
+  // Registro manual de entrada e saída desativado: o histórico existente é preservado para a futura integração
+  // com câmeras/leitura automática de placas, mas novas gravações manuais são bloqueadas no servidor.
+  movements: { create: [], update: [], remove: MANAGERS },
   emergencies: { create: [...MANAGERS, 'morador', 'porteiro'], update: [...MANAGERS, 'porteiro'], remove: MANAGERS },
   vehicles: { create: [...MANAGERS, 'morador', 'porteiro'], update: MANAGERS, remove: MANAGERS },
   residents: { create: MANAGERS, update: MANAGERS, remove: MANAGERS },
@@ -337,6 +343,53 @@ function addAudit(user: { name: string; role: Role }, condoId: string, action: s
   db.prepare('INSERT INTO audit (id, condo_id, user_name, role, action, detail, date, time) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
     .run(`${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, condoId, user.name, user.role, action, detail ?? null, date, time);
 }
+
+// ----- ID do morador para retirada de encomendas na portaria -----
+// Código aleatório de 8 símbolos (31^8 combinações), único por condomínio e estável entre acessos.
+function gerarCodigoMorador(): string {
+  let bruto = '';
+  for (let i = 0; i < TAMANHO_CODIGO_MORADOR; i += 1) {
+    bruto += ALFABETO_ID_MORADOR[randomInt(ALFABETO_ID_MORADOR.length)];
+  }
+  return formatarCodigoMorador(bruto);
+}
+
+function codigoMoradorDisponivel(condoId: string, codigo: string, ignorarUsuarioId?: string): boolean {
+  const existente = db.prepare('SELECT id FROM users WHERE condo_id = ? AND codigo_morador = ?').get(condoId, codigo) as { id: string } | undefined;
+  return !existente || existente.id === ignorarUsuarioId;
+}
+
+function gerarCodigoMoradorUnico(condoId: string): string {
+  for (let tentativa = 0; tentativa < 25; tentativa += 1) {
+    const codigo = gerarCodigoMorador();
+    if (codigoMoradorDisponivel(condoId, codigo)) return codigo;
+  }
+  throw new Error('Não foi possível gerar um ID de morador único.');
+}
+
+/** Garante que o usuário tenha seu ID de morador estável; retorna null para perfis que não são morador. */
+function garantirCodigoMorador(userId: string): string | null {
+  const linha = db.prepare('SELECT id, role, condo_id, codigo_morador FROM users WHERE id = ?')
+    .get(userId) as { id: string; role: string; condo_id: string; codigo_morador: string | null } | undefined;
+  if (!linha || linha.role !== 'morador') return null;
+  const atual = linha.codigo_morador ? normalizarCodigoMorador(linha.codigo_morador) : '';
+  if (atual && atual === linha.codigo_morador && codigoMoradorDisponivel(linha.condo_id, atual, linha.id)) return atual;
+  const codigo = gerarCodigoMoradorUnico(linha.condo_id);
+  db.prepare('UPDATE users SET codigo_morador = ? WHERE id = ?').run(codigo, linha.id);
+  return codigo;
+}
+
+/** Preenche o ID de morador de contas criadas antes desta funcionalidade (migração silenciosa e idempotente). */
+function garantirCodigosMoradores() {
+  const pendentes = db.prepare("SELECT id FROM users WHERE role = 'morador' AND (codigo_morador IS NULL OR TRIM(codigo_morador) = '')")
+    .all() as { id: string }[];
+  let gerados = 0;
+  for (const usuario of pendentes) {
+    if (garantirCodigoMorador(usuario.id)) gerados += 1;
+  }
+  if (gerados > 0) console.log(`IDs de morador gerados: ${gerados}.`);
+}
+garantirCodigosMoradores();
 
 // ----- Recuperação de senha sem e-mail: códigos de uso único e redefinição pelo administrador -----
 // Alfabeto sem caracteres ambíguos (0/O, 1/I/L): 31 símbolos (~4,95 bits por caractere).
@@ -393,8 +446,7 @@ function criarSessao(userId: string, req: Request): string {
 }
 
 const ehGestor = (user: NonNullable<AuthedRequest['user']>) => user.role === 'sindico' || user.role === 'admin';
-const unidadeDoUsuario = (user: NonNullable<AuthedRequest['user']>) =>
-  user.block && user.unit ? `${user.block}-${user.unit}` : (user.unit ?? '');
+const unidadeDoUsuario = (user: NonNullable<AuthedRequest['user']>) => unidadeDoCadastro(user.block, user.unit);
 
 function lerColecao<T>(condoId: string, collection: string): T[] {
   const rows = db.prepare('SELECT data FROM records WHERE condo_id = ? AND collection = ?').all(condoId, collection) as { data: string }[];
@@ -842,16 +894,132 @@ app.post('/api/invites/validate', auth, (req: AuthedRequest, res) => {
   const atualizado: Invite = { ...convite, usos: novosUsos, status: novosUsos >= convite.maxUsos ? 'usado' : 'ativo' };
   db.prepare('UPDATE records SET data = ? WHERE condo_id = ? AND collection = ? AND id = ?')
     .run(JSON.stringify(atualizado), req.condoId ?? user.condoId, 'invites', convite.id);
-  const movimento: Movement = {
-    id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-    tipo: 'entrada', nome: convite.nome, unidade: convite.unidade, via: 'QR Code',
-    ...(convite.entradaTipo !== 'pe' && convite.placa ? { placa: convite.placa } : {}),
-    horario: nowTime(), data: todayISO(),
-  };
-  db.prepare('INSERT OR REPLACE INTO records (collection, id, condo_id, data) VALUES (?, ?, ?, ?)')
-    .run('movements', movimento.id, req.condoId ?? user.condoId, JSON.stringify(movimento));
+  // A validação libera o acesso e consome o convite, mas não grava mais registro manual de entrada/saída.
   addAudit(user, req.condoId ?? user.condoId,'Validou convite QR Code', `${convite.token.slice(0, 8)}… · ${convite.unidade} · uso ${novosUsos}/${convite.maxUsos}`);
-  res.json({ invite: atualizado, movement: movimento });
+  res.json({ invite: atualizado });
+});
+
+// ----- ID do morador: código pessoal e retirada de encomendas na portaria -----
+const PAPEIS_PORTARIA: Role[] = ['sindico', 'porteiro', 'admin'];
+const JANELA_ID_MORADOR_MS = 15 * 60 * 1000;
+const LIMITE_ID_MORADOR_IP = 60;
+const LIMITE_ID_MORADOR_CODIGO = 15;
+
+type LinhaIdMorador = {
+  id: string; name: string; role: string; unit: string | null; block: string | null;
+  condo_id: string; active: number; codigo_morador: string | null;
+};
+
+type ResolucaoIdMorador =
+  | { ok: true; morador: LinhaIdMorador; unidade: string; codigo: string }
+  | { ok: false; status: number; erro: string; detalhe: string };
+
+/** Resolve o código apresentado na portaria sempre dentro do condomínio do operador. */
+function resolverMoradorPorId(condoId: string, entrada: unknown): ResolucaoIdMorador {
+  const codigo = normalizarCodigoMorador(entrada);
+  if (!codigo) {
+    return { ok: false, status: 400, erro: 'ID de morador inválido. Confira o código ou leia o QR Code novamente.', detalhe: 'formato inválido' };
+  }
+  // A busca é sempre limitada ao condomínio do operador: códigos de outro condomínio não são encontrados.
+  const morador = db.prepare('SELECT id, name, role, unit, block, condo_id, active, codigo_morador FROM users WHERE condo_id = ? AND codigo_morador = ?')
+    .get(condoId, codigo) as LinhaIdMorador | undefined;
+  if (!morador || morador.role !== 'morador') {
+    return { ok: false, status: 404, erro: 'ID de morador não encontrado neste condomínio.', detalhe: `código não encontrado neste condomínio (${codigo})` };
+  }
+  if (Number(morador.active) === 0) {
+    return { ok: false, status: 403, erro: 'ID de morador inativo. Retirada não autorizada.', detalhe: `morador inativo (${codigo})` };
+  }
+  const unidade = unidadeDoCadastro(morador.block, morador.unit);
+  if (!unidade) {
+    return { ok: false, status: 400, erro: 'Morador sem unidade vinculada. Use a retirada sem ID (nome ou assinatura).', detalhe: `morador sem unidade (${codigo})` };
+  }
+  return { ok: true, morador, unidade, codigo };
+}
+
+function limiteIdMoradorExcedido(req: Request, codigo: string, escopo: 'consulta' | 'retirada'): boolean {
+  const ip = clientIp(req);
+  if (!rateLimit(`id-morador-${escopo}-ip:${ip}`, LIMITE_ID_MORADOR_IP, JANELA_ID_MORADOR_MS)) return true;
+  if (codigo && !rateLimit(`id-morador-${escopo}-codigo:${codigo}`, LIMITE_ID_MORADOR_CODIGO, JANELA_ID_MORADOR_MS)) return true;
+  return false;
+}
+
+app.get('/api/me/resident-id', auth, (req: AuthedRequest, res) => {
+  const user = req.user!;
+  if (user.role !== 'morador') return res.status(403).json({ error: 'Apenas moradores possuem ID de morador.' });
+  const codigo = garantirCodigoMorador(user.id);
+  if (!codigo) return res.status(400).json({ error: 'Não foi possível obter o ID de morador.' });
+  res.json({ codigo, payload: payloadQrMorador(codigo), unidade: unidadeDoUsuario(user), nome: user.name });
+});
+
+app.post('/api/resident-id/lookup', auth, (req: AuthedRequest, res) => {
+  const user = req.user!;
+  if (!PAPEIS_PORTARIA.includes(user.role)) {
+    return res.status(403).json({ error: 'Seu perfil não pode consultar IDs de morador na portaria.' });
+  }
+  const condoId = req.condoId ?? user.condoId;
+  const bruto = (req.body as { codigo?: unknown } | undefined)?.codigo;
+  const codigo = normalizarCodigoMorador(bruto);
+  if (limiteIdMoradorExcedido(req, codigo, 'consulta')) {
+    return res.status(429).json({ error: 'Muitas tentativas com ID de morador. Aguarde 15 minutos.' });
+  }
+  const identificado = resolverMoradorPorId(condoId, bruto);
+  if (!identificado.ok) {
+    addAudit(user, condoId, 'Falha na consulta de ID de morador', identificado.detalhe);
+    return res.status(identificado.status).json({ error: identificado.erro });
+  }
+  const encomendas = lerColecao<Package>(condoId, 'packages')
+    .filter((p) => p.status === 'aguardando' && p.unidade === identificado.unidade)
+    .sort((a, b) => b.recebidoEm.localeCompare(a.recebidoEm) || a.descricao.localeCompare(b.descricao, 'pt-BR'));
+  addAudit(user, condoId, 'Consultou ID de morador', `${identificado.morador.name} · ${identificado.unidade} · ${encomendas.length} encomenda(s) aguardando`);
+  res.json({ morador: { nome: identificado.morador.name, unidade: identificado.unidade }, encomendas });
+});
+
+app.post('/api/packages/:id/pickup-by-resident-id', auth, (req: AuthedRequest, res) => {
+  const user = req.user!;
+  if (!PAPEIS_PORTARIA.includes(user.role)) {
+    return res.status(403).json({ error: 'Seu perfil não pode confirmar retiradas na portaria.' });
+  }
+  const condoId = req.condoId ?? user.condoId;
+  const encomendaId = String(req.params.id);
+  const bruto = (req.body as { codigo?: unknown } | undefined)?.codigo;
+  const codigo = normalizarCodigoMorador(bruto);
+  if (limiteIdMoradorExcedido(req, codigo, 'retirada')) {
+    return res.status(429).json({ error: 'Muitas tentativas com ID de morador. Aguarde 15 minutos.' });
+  }
+  const identificado = resolverMoradorPorId(condoId, bruto);
+  if (!identificado.ok) {
+    addAudit(user, condoId, 'Falha na retirada com ID de morador', `${identificado.detalhe} · encomenda ${encomendaId}`);
+    return res.status(identificado.status).json({ error: identificado.erro });
+  }
+  const { morador, unidade } = identificado;
+  const linha = db.prepare("SELECT data FROM records WHERE condo_id = ? AND collection = 'packages' AND id = ?")
+    .get(condoId, encomendaId) as { data: string } | undefined;
+  if (!linha) {
+    addAudit(user, condoId, 'Falha na retirada com ID de morador', `encomenda não encontrada · ${morador.name} · ${unidade}`);
+    return res.status(404).json({ error: 'Encomenda não encontrada neste condomínio.' });
+  }
+  const encomenda = JSON.parse(linha.data) as Package;
+  if (encomenda.unidade !== unidade) {
+    addAudit(user, condoId, 'Falha na retirada com ID de morador', `encomenda de outra unidade (${encomenda.unidade}) · ID de ${morador.name} (${unidade})`);
+    return res.status(403).json({ error: `A encomenda pertence à unidade ${encomenda.unidade}, mas o ID apresentado é da unidade ${unidade}. Retirada não autorizada.` });
+  }
+  if (encomenda.status !== 'aguardando') {
+    addAudit(user, condoId, 'Falha na retirada com ID de morador', `encomenda já retirada · ${encomenda.descricao} · ${unidade}`);
+    return res.status(409).json({ error: 'Esta encomenda já foi retirada.' });
+  }
+  const atualizada: Package = {
+    ...encomenda,
+    status: 'retirado',
+    retiradoEm: todayISO(),
+    retiradoHora: nowTime(),
+    entreguePor: user.name,
+    retiradoPor: user.name,
+    retirante: morador.name,
+    retiradaVia: 'id-morador',
+  };
+  atualizarRegistro(condoId, 'packages', atualizada);
+  addAudit(user, condoId, 'Confirmou retirada com ID de morador', `${encomenda.descricao} · ${unidade} · retirante: ${morador.name} · operador: ${user.name}`);
+  res.json({ package: atualizada, morador: { nome: morador.name, unidade } });
 });
 
 app.get('/api/me', auth, (req: AuthedRequest, res) => {
@@ -944,6 +1112,7 @@ app.post('/api/users', auth, soAdmin, (req: AuthedRequest, res) => {
   db.prepare(`INSERT INTO users (id, email, name, role, kind, unit, block, condo_id, password_hash, active)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`)
     .run(id, email.trim().toLowerCase(), name.trim(), role, kind ?? null, unit ?? null, block ?? null, condoId, bcrypt.hashSync(password?.trim() || '123456', 10));
+  if (role === 'morador') garantirCodigoMorador(id);
   addAudit(req.user!, req.condoId ?? req.user!.condoId, 'Criou conta de usuário', `${name.trim()} · ${role} · ${condoId}`);
   res.status(201).json({ id, email: email.trim().toLowerCase(), name: name.trim(), role, condoId, active: true });
 });
@@ -963,6 +1132,8 @@ app.patch('/api/users/:id', auth, soAdmin, (req: AuthedRequest, res) => {
       db.prepare(`UPDATE users SET ${coluna} = ? WHERE id = ?`).run(valor ?? null, id);
     }
   }
+  // Ao tornar-se morador (ou ao trocar de condomínio sem código), garante o ID pessoal.
+  garantirCodigoMorador(id);
   addAudit(req.user!, req.condoId ?? req.user!.condoId, 'Atualizou conta de usuário', id);
   res.json({ ok: true });
 });
@@ -1010,6 +1181,8 @@ interface BackupUsuario {
   passwordHash?: string;
   twoFactorSecret?: string;
   twoFactorEnabled?: boolean;
+  /** ID pessoal do morador; incluído no backup para permanecer o mesmo após uma restauração. */
+  codigoMorador?: string;
 }
 
 function gerarSnapshotCondominio(condoId: string) {
@@ -1021,7 +1194,7 @@ function gerarSnapshotCondominio(condoId: string) {
     collections[collection] = linhas.map((l) => JSON.parse(l.data) as unknown);
     totalRegistros += linhas.length;
   }
-  const usuarios = db.prepare(`SELECT email, name, role, kind, unit, block, active, password_hash, two_factor_secret, two_factor_enabled
+  const usuarios = db.prepare(`SELECT email, name, role, kind, unit, block, active, password_hash, two_factor_secret, two_factor_enabled, codigo_morador
     FROM users WHERE condo_id = ? ORDER BY email`).all(condoId) as Record<string, string | number | null>[];
   const users: BackupUsuario[] = usuarios.map((u) => ({
     email: String(u.email), name: String(u.name), role: u.role as Role,
@@ -1032,6 +1205,7 @@ function gerarSnapshotCondominio(condoId: string) {
     ...(u.password_hash ? { passwordHash: String(u.password_hash) } : {}),
     ...(u.two_factor_secret ? { twoFactorSecret: String(u.two_factor_secret) } : {}),
     twoFactorEnabled: Number(u.two_factor_enabled) === 1,
+    ...(u.codigo_morador ? { codigoMorador: String(u.codigo_morador) } : {}),
   }));
   return {
     app: BACKUP_APP,
@@ -1107,6 +1281,7 @@ app.post('/api/admin/restore', auth, soAdmin, (req: AuthedRequest, res) => {
     if (u.passwordHash !== undefined && typeof u.passwordHash !== 'string') {
       return res.status(400).json({ error: 'Usuário com senha inválida no backup.' });
     }
+    const codigoMorador = typeof u.codigoMorador === 'string' ? normalizarCodigoMorador(u.codigoMorador) : '';
     usuarios.push({
       email, name, role,
       ...(typeof u.kind === 'string' && u.kind ? { kind: u.kind } : {}),
@@ -1116,6 +1291,7 @@ app.post('/api/admin/restore', auth, soAdmin, (req: AuthedRequest, res) => {
       ...(typeof u.passwordHash === 'string' && u.passwordHash ? { passwordHash: u.passwordHash } : {}),
       ...(typeof u.twoFactorSecret === 'string' && u.twoFactorSecret ? { twoFactorSecret: u.twoFactorSecret } : {}),
       twoFactorEnabled: u.twoFactorEnabled === true,
+      ...(codigoMorador ? { codigoMorador } : {}),
     });
   }
 
@@ -1129,11 +1305,11 @@ app.post('/api/admin/restore', auth, soAdmin, (req: AuthedRequest, res) => {
 
     const buscarUsuario = db.prepare('SELECT id FROM users WHERE email = ?');
     const inserirUsuario = db.prepare(`INSERT INTO users
-      (id, email, name, role, kind, unit, block, condo_id, password_hash, active, two_factor_secret, two_factor_enabled)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+      (id, email, name, role, kind, unit, block, condo_id, password_hash, active, two_factor_secret, two_factor_enabled, codigo_morador)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
     const atualizarUsuario = db.prepare(`UPDATE users SET name = ?, role = ?, kind = ?, unit = ?, block = ?,
       condo_id = ?, active = ?, password_hash = COALESCE(?, password_hash),
-      two_factor_secret = COALESCE(?, two_factor_secret), two_factor_enabled = ? WHERE id = ?`);
+      two_factor_secret = COALESCE(?, two_factor_secret), two_factor_enabled = ?, codigo_morador = ? WHERE id = ?`);
     const emailAtual = req.user!.email?.toLowerCase();
     const limparCodigosRecuperacao = db.prepare('DELETE FROM recovery_codes WHERE user_id = ?');
     let usuariosRestaurados = 0;
@@ -1142,17 +1318,20 @@ app.post('/api/admin/restore', auth, soAdmin, (req: AuthedRequest, res) => {
       if (emailAtual && u.email === emailAtual) continue;
       indice += 1;
       const existente = buscarUsuario.get(u.email) as { id: string } | undefined;
+      // Preserva o ID de morador do backup quando ele está livre no condomínio; senão gera um novo.
+      const codigoBackup = u.codigoMorador && codigoMoradorDisponivel(condoId, u.codigoMorador, existente?.id) ? u.codigoMorador : '';
+      const codigoRestaurado = u.role === 'morador' ? (codigoBackup || gerarCodigoMoradorUnico(condoId)) : null;
       let idRestaurado: string;
       if (existente) {
         idRestaurado = existente.id;
         atualizarUsuario.run(u.name, u.role, u.kind ?? null, u.unit ?? null, u.block ?? null, condoId,
-          u.active ? 1 : 0, u.passwordHash ?? null, u.twoFactorSecret ?? null, u.twoFactorEnabled ? 1 : 0, existente.id);
+          u.active ? 1 : 0, u.passwordHash ?? null, u.twoFactorSecret ?? null, u.twoFactorEnabled ? 1 : 0, codigoRestaurado, existente.id);
       } else {
         idRestaurado = `u-${Date.now()}-${indice}-${Math.random().toString(36).slice(2, 7)}`;
         inserirUsuario.run(idRestaurado,
           u.email, u.name, u.role, u.kind ?? null, u.unit ?? null, u.block ?? null, condoId,
           u.passwordHash ?? bcrypt.hashSync('123456', 10), u.active ? 1 : 0,
-          u.twoFactorSecret ?? null, u.twoFactorEnabled ? 1 : 0);
+          u.twoFactorSecret ?? null, u.twoFactorEnabled ? 1 : 0, codigoRestaurado);
       }
       // Códigos de recuperação não fazem parte do backup: invalida lotes antigos dos usuários restaurados.
       limparCodigosRecuperacao.run(idRestaurado);
@@ -1175,7 +1354,10 @@ app.get('/api/me/data', auth, (req: AuthedRequest, res) => {
   const pertence = (item: Record<string, unknown>) => Object.values(item)
     .some((valor) => typeof valor === 'string' && identificadores.includes(valor));
   const dados: Record<string, unknown> = {
-    conta: { id: u.id, nome: u.name, email: u.email, perfil: u.role, condominio: condoId },
+    conta: {
+      id: u.id, nome: u.name, email: u.email, perfil: u.role, condominio: condoId,
+      ...(u.role === 'morador' ? { codigoMorador: garantirCodigoMorador(u.id) } : {}),
+    },
     exportadoEm: new Date().toISOString(),
   };
   for (const collection of COLLECTIONS) {

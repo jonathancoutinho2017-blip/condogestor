@@ -1,7 +1,7 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
 import {
   AlertTriangle, Banknote, BarChart3, Building, Building2, CalendarDays, Car, ClipboardList,
-  FileText, History, Home, Landmark, LockKeyhole, Megaphone, MessageSquare, Package,
+  FileText, Home, Landmark, LockKeyhole, Megaphone, MessageSquare, Package,
   QrCode, Settings, Shield, ShieldCheck, Siren, UserRound, Users, Vote, Wallet, Wrench, type LucideIcon,
 } from 'lucide-react';
 import type { Role } from './types';
@@ -21,7 +21,6 @@ export const NAV_ITEMS: NavItem[] = [
   { id: 'convites', label: 'Convites QR', icon: QrCode, roles: ['sindico', 'morador', 'porteiro'], group: 'Operação' },
   { id: 'encomendas', label: 'Encomendas', icon: Package, roles: ['sindico', 'morador', 'porteiro'], group: 'Operação' },
   { id: 'veiculos', label: 'Veículos e garagem', icon: Car, roles: ['sindico', 'morador', 'porteiro', 'admin'], group: 'Operação' },
-  { id: 'movimentacoes', label: 'Movimentações', icon: History, roles: ['sindico', 'porteiro', 'admin'], group: 'Operação' },
   { id: 'emergencias', label: 'Emergências', icon: Siren, roles: ['sindico', 'porteiro', 'admin'], group: 'Operação' },
   { id: 'moradores', label: 'Moradores', icon: Users, roles: ['sindico', 'admin'], group: 'Gestão' },
   { id: 'unidades', label: 'Unidades', icon: Building2, roles: ['sindico', 'admin'], group: 'Gestão' },

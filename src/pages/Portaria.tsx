@@ -1,11 +1,13 @@
-import { useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
+import jsQR from 'jsqr';
 import {
-  AlertTriangle, ArrowDownLeft, ArrowUpRight, Ban, Camera, Car, CheckCircle2,
-  Copy, Eye, History, LogIn, LogOut, Package as PackageIcon, PackageCheck,
+  AlertTriangle, Ban, Camera, Car, CheckCircle2,
+  Copy, Eye, History, Package as PackageIcon, PackageCheck,
   PenLine, QrCode, RefreshCw, ScanLine, Search, ShieldCheck, Siren, UserPlus,
   Users, WifiOff,
 } from 'lucide-react';
-import type { Emergency, Invite, Movement, Package, Role, Session, Vehicle } from '../types';
+import type { Emergency, Invite, Package, ResidentLookup, Role, Session, Vehicle } from '../types';
+import { useNav } from '../nav';
 import { useApp } from '../store';
 import {
   Badge, Button, Card, Empty, Field, Modal, PageHeader, QRCode, Row,
@@ -297,26 +299,245 @@ function RegistrarEncomendaModal({ open, onClose }: { open: boolean; onClose: ()
   );
 }
 
+/**
+ * Retirada de encomenda com o ID do morador (QR Code ou código digitado).
+ * O servidor identifica o morador pelo condomínio, lista o que está aguardando na unidade e confirma a retirada.
+ */
+function RetiradaPorIdModal({ open, onClose }: { open: boolean; onClose: () => void }) {
+  const { lookupResidentId, pickupByResidentId, notify } = useApp();
+  const [codigo, setCodigo] = useState('');
+  const [consultando, setConsultando] = useState(false);
+  const [resultado, setResultado] = useState<ResidentLookup | null>(null);
+  const [codigoConsultado, setCodigoConsultado] = useState('');
+  const [erro, setErro] = useState('');
+  const [confirmandoId, setConfirmandoId] = useState<string | null>(null);
+  const [lendoCamera, setLendoCamera] = useState(false);
+  const [erroCamera, setErroCamera] = useState('');
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+
+  const pararCamera = useCallback(() => {
+    streamRef.current?.getTracks().forEach((track) => track.stop());
+    streamRef.current = null;
+    setLendoCamera(false);
+  }, []);
+
+  const consultar = async (valor?: string) => {
+    const informado = (valor ?? codigo).trim();
+    setErro('');
+    if (!informado) {
+      setErro('Informe o ID do morador ou leia o QR Code.');
+      return;
+    }
+    pararCamera();
+    setConsultando(true);
+    const res = await lookupResidentId(informado);
+    setConsultando(false);
+    if (!res.ok) {
+      setResultado(null);
+      setCodigoConsultado('');
+      setErro(res.message);
+      notify(res.message, 'error');
+      return;
+    }
+    setResultado(res.resultado);
+    setCodigoConsultado(informado);
+    if (res.resultado.encomendas.length === 0) {
+      notify(`${res.resultado.morador.nome} identificado(a), mas não há encomendas aguardando retirada na unidade ${res.resultado.morador.unidade}.`, 'info');
+    }
+  };
+
+  const confirmarRetirada = async (pacote: Package) => {
+    if (!resultado) return;
+    setErro('');
+    setConfirmandoId(pacote.id);
+    const res = await pickupByResidentId(pacote.id, codigoConsultado);
+    setConfirmandoId(null);
+    if (!res.ok) {
+      setErro(res.message);
+      notify(res.message, 'error');
+      return;
+    }
+    notify(`Retirada confirmada: ${pacote.descricao} · ${resultado.morador.nome} (${resultado.morador.unidade}).`);
+    setResultado((atual) => (atual ? { ...atual, encomendas: atual.encomendas.filter((p) => p.id !== pacote.id) } : atual));
+  };
+
+  const iniciarCamera = async () => {
+    setErroCamera('');
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setErroCamera('Leitura por câmera indisponível neste dispositivo. Digite o código ou use um leitor que digite no campo.');
+      return;
+    }
+    pararCamera();
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' } }, audio: false });
+      streamRef.current = stream;
+      setLendoCamera(true);
+    } catch {
+      setErroCamera('Não foi possível acessar a câmera. Verifique a permissão ou digite o código.');
+    }
+  };
+
+  // Lê quadros do vídeo e decodifica o QR Code localmente (jsQR), sem enviar imagens ao servidor.
+  useEffect(() => {
+    if (!lendoCamera || !videoRef.current || !streamRef.current) return;
+    const video = videoRef.current;
+    video.srcObject = streamRef.current;
+    let ativo = true;
+    let frame = 0;
+    const canvas = document.createElement('canvas');
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    const ler = () => {
+      if (!ativo) return;
+      if (video.readyState >= 2 && video.videoWidth > 0 && ctx) {
+        const escala = Math.min(1, 480 / video.videoWidth);
+        canvas.width = Math.max(1, Math.round(video.videoWidth * escala));
+        canvas.height = Math.max(1, Math.round(video.videoHeight * escala));
+        ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+        const imagem = ctx.getImageData(0, 0, canvas.width, canvas.height);
+        const lido = jsQR(imagem.data, imagem.width, imagem.height, { inversionAttempts: 'dontInvert' });
+        if (lido?.data) {
+          ativo = false;
+          setCodigo(lido.data);
+          pararCamera();
+          void consultar(lido.data);
+          return;
+        }
+      }
+      frame = requestAnimationFrame(ler);
+    };
+    void video.play().catch(() => {});
+    frame = requestAnimationFrame(ler);
+    return () => {
+      ativo = false;
+      cancelAnimationFrame(frame);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [lendoCamera]);
+
+  useEffect(() => {
+    if (!open) {
+      pararCamera();
+      setCodigo('');
+      setResultado(null);
+      setCodigoConsultado('');
+      setErro('');
+      setErroCamera('');
+    }
+  }, [open, pararCamera]);
+
+  useEffect(() => () => {
+    streamRef.current?.getTracks().forEach((track) => track.stop());
+  }, []);
+
+  return (
+    <Modal
+      open={open}
+      onClose={onClose}
+      title="Retirada por ID do morador"
+      subtitle="Leia o QR Code do morador ou digite o código exibido em “Minha conta”."
+      footer={<Button variant="secondary" onClick={onClose}>Fechar</Button>}
+    >
+      <div className="space-y-4">
+        <div className="flex flex-col gap-2 sm:flex-row sm:items-end">
+          <div className="min-w-0 flex-1">
+            <Field label="ID do morador">
+              <input
+                className={`${inputClass} font-mono uppercase tracking-wider`}
+                value={codigo}
+                onChange={(e) => setCodigo(e.target.value)}
+                onKeyDown={(e) => { if (e.key === 'Enter' && !consultando) void consultar(); }}
+                placeholder="Ex.: A7K2-9QMF"
+                autoFocus
+                autoComplete="off"
+                spellCheck={false}
+              />
+            </Field>
+          </div>
+          <Button icon={<ScanLine size={16} />} onClick={() => { void consultar(); }} disabled={consultando || !codigo.trim()}>
+            {consultando ? 'Consultando...' : 'Consultar'}
+          </Button>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          {lendoCamera ? (
+            <Button variant="secondary" size="sm" icon={<Camera size={15} />} onClick={pararCamera}>Parar câmera</Button>
+          ) : (
+            <Button variant="secondary" size="sm" icon={<Camera size={15} />} onClick={() => { void iniciarCamera(); }}>Ler QR Code pela câmera</Button>
+          )}
+          <span className="text-[11px] leading-snug text-slate-500">A câmera exige permissão e conexão segura (HTTPS ou app). A digitação manual está sempre disponível.</span>
+        </div>
+
+        {lendoCamera && (
+          <div className="overflow-hidden rounded-2xl border border-brand-200 bg-black">
+            <video ref={videoRef} muted playsInline className="mx-auto h-52 w-full object-cover" />
+          </div>
+        )}
+        {erroCamera && <p className="rounded-xl bg-amber-50 px-3 py-2 text-xs text-amber-800">{erroCamera}</p>}
+        {erro && <p className="rounded-xl bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700">{erro}</p>}
+
+        {resultado && (
+          <div className="space-y-3 rounded-2xl border border-emerald-200 bg-emerald-50/60 p-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <p className="text-sm font-bold text-emerald-900">{resultado.morador.nome}</p>
+                <p className="text-xs text-emerald-800">Unidade {resultado.morador.unidade} · ID validado no servidor</p>
+              </div>
+              <Badge tone="green">Morador identificado</Badge>
+            </div>
+            {resultado.encomendas.length === 0 ? (
+              <p className="rounded-xl bg-white px-3 py-2.5 text-xs text-slate-600">Nenhuma encomenda aguardando retirada para esta unidade.</p>
+            ) : (
+              <div className="overflow-hidden rounded-xl border border-emerald-200 bg-white">
+                {resultado.encomendas.map((p) => (
+                  <Row
+                    key={p.id}
+                    icon={<PackageIcon size={17} />}
+                    title={p.descricao}
+                    subtitle={`${p.unidade} · ${p.destinatario} · Recebido em ${fmtShort(p.recebidoEm)}`}
+                    right={
+                      <Button size="sm" icon={<CheckCircle2 size={14} />} disabled={confirmandoId !== null} onClick={() => { void confirmarRetirada(p); }}>
+                        {confirmandoId === p.id ? 'Confirmando...' : 'Confirmar retirada'}
+                      </Button>
+                    }
+                  />
+                ))}
+              </div>
+            )}
+            <Button variant="secondary" size="sm" icon={<RefreshCw size={14} />} disabled={consultando} onClick={() => { void consultar(codigoConsultado); }}>
+              Atualizar lista
+            </Button>
+          </div>
+        )}
+
+        <p className="rounded-xl bg-slate-50 px-3 py-2 text-[11px] leading-relaxed text-slate-500">
+          A retirada por ID dispensa nome e assinatura e fica registrada com data, hora, operador e morador identificado.
+          Se o morador não puder apresentar o ID, use a retirada sem ID na lista de encomendas.
+        </p>
+      </div>
+    </Modal>
+  );
+}
+
 /* ------------------------------------------------------------------ */
 /* Painel da portaria                                                  */
 /* ------------------------------------------------------------------ */
 
 export function PortariaPage() {
   const { state, session, online, sync } = useApp();
+  const { navigate } = useNav();
   const [modal, setModal] = useState<'qr' | 'visitante' | 'encomenda' | null>(null);
   const hoje = todayISO();
-  const entradas = state.movements.filter((m) => m.data === hoje && m.tipo === 'entrada');
-  const saidas = state.movements.filter((m) => m.data === hoje && m.tipo === 'saída');
-  const visitantes = entradas.filter((m) => m.via !== 'Placa').length;
-  const pendentes = state.packages.filter((p) => p.status === 'aguardando');
+  const pendentes = state.packages
+    .filter((p) => p.status === 'aguardando')
+    .sort((a, b) => b.recebidoEm.localeCompare(a.recebidoEm));
+  const retiradasHoje = state.packages.filter((p) => p.status === 'retirado' && p.retiradoEm === hoje).length;
+  const convitesAtivos = state.invites.filter(conviteAtivo).length;
   const alertas = state.emergencies.filter((e) => e.status === 'ativa');
-  const ultimas = [...state.movements]
-    .sort((a, b) => b.data.localeCompare(a.data) || b.horario.localeCompare(a.horario))
-    .slice(0, 6);
   const podeOperar = can(session?.role, 'sindico', 'porteiro', 'admin');
 
   const acoes = [
-    { id: 'qr' as const, titulo: 'Validar QR Code', descricao: 'Liberar entrada de convidados', icon: <QrCode size={20} />, cor: 'bg-brand-50 text-brand-600' },
+    { id: 'qr' as const, titulo: 'Validar QR Code', descricao: 'Liberar acesso de convidados', icon: <QrCode size={20} />, cor: 'bg-brand-50 text-brand-600' },
     { id: 'visitante' as const, titulo: 'Cadastrar visitante', descricao: 'Gerar convite de acesso', icon: <UserPlus size={20} />, cor: 'bg-violet-50 text-violet-600' },
     { id: 'encomenda' as const, titulo: 'Registrar encomenda', descricao: 'Avisar o morador sobre a entrega', icon: <PackageIcon size={20} />, cor: 'bg-emerald-50 text-emerald-600' },
   ];
@@ -326,7 +547,7 @@ export function PortariaPage() {
       <PageHeader
         eyebrow="Operação"
         title="Painel da portaria"
-        subtitle={`${fmtDate(hoje)} · controle de acesso e atendimentos em tempo real`}
+        subtitle={`${fmtDate(hoje)} · convites, encomendas e atendimentos em tempo real`}
         action={
           <div className="flex items-center gap-2">
             <Badge tone={online ? 'green' : 'red'} className="gap-1.5">
@@ -355,11 +576,10 @@ export function PortariaPage() {
         </div>
       )}
 
-      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
-        <StatCard label="Entradas hoje" value={entradas.length} hint="Acessos registrados" icon={<ArrowDownLeft size={18} />} tone="green" />
-        <StatCard label="Saídas hoje" value={saidas.length} hint="Saídas registradas" icon={<ArrowUpRight size={18} />} tone="blue" />
-        <StatCard label="Visitantes" value={visitantes} hint="Entradas sem placa" icon={<Users size={18} />} tone="violet" />
+      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
         <StatCard label="Encomendas pendentes" value={pendentes.length} hint="Aguardando retirada" icon={<PackageIcon size={18} />} tone="amber" />
+        <StatCard label="Retiradas hoje" value={retiradasHoje} hint="Entregues aos moradores" icon={<PackageCheck size={18} />} tone="green" />
+        <StatCard label="Convites ativos" value={convitesAtivos} hint="QR Codes válidos" icon={<QrCode size={18} />} tone="blue" />
         <StatCard label="Alertas ativos" value={alertas.length} hint="Emergências em aberto" icon={<AlertTriangle size={18} />} tone="red" />
       </div>
 
@@ -385,27 +605,28 @@ export function PortariaPage() {
       </Card>
 
       <Card className="overflow-hidden">
-        <div className="flex items-center justify-between gap-3 px-5 py-4">
+        <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-4">
           <div>
-            <h2 className="text-sm font-bold text-slate-800">Últimas movimentações</h2>
-            <p className="mt-0.5 text-xs text-slate-500">Registro mais recente primeiro</p>
+            <h2 className="text-sm font-bold text-slate-800">Encomendas aguardando retirada</h2>
+            <p className="mt-0.5 text-xs text-slate-500">Confirme a entrega com o ID do morador na tela Encomendas</p>
           </div>
-          <span className="grid h-9 w-9 place-items-center rounded-xl bg-slate-50 text-slate-500"><History size={17} /></span>
+          <Button variant="secondary" size="sm" icon={<ScanLine size={15} />} onClick={() => navigate('encomendas')}>Abrir encomendas</Button>
         </div>
-        {ultimas.length ? (
+        {pendentes.length ? (
           <div>
-            {ultimas.map((m) => (
+            {pendentes.slice(0, 5).map((p) => (
               <Row
-                key={m.id}
-                icon={m.tipo === 'entrada' ? <ArrowDownLeft size={17} className="text-emerald-600" /> : <ArrowUpRight size={17} className="text-amber-600" />}
-                title={m.nome}
-                subtitle={`${fmtShort(m.data)} · ${m.horario} · ${m.unidade ?? '—'}${m.placa ? ` · ${m.placa}` : ''}`}
-                right={<Badge tone={m.via === 'QR Code' ? 'blue' : m.via === 'Placa' ? 'violet' : 'slate'}>{m.via}</Badge>}
+                key={p.id}
+                icon={<PackageIcon size={17} />}
+                title={p.descricao}
+                subtitle={`${p.unidade} · ${p.destinatario} · Recebido em ${fmtShort(p.recebidoEm)}`}
+                right={<Badge tone="amber">Aguardando</Badge>}
+                onClick={() => navigate('encomendas')}
               />
             ))}
           </div>
         ) : (
-          <div className="px-5 pb-5"><Empty icon={<History size={22} />} title="Nenhuma movimentação registrada" text="As entradas e saídas aparecerão aqui." /></div>
+          <div className="px-5 pb-5"><Empty icon={<PackageCheck size={22} />} title="Nenhuma encomenda aguardando" text="As encomendas recebidas na portaria aparecerão aqui." /></div>
         )}
       </Card>
 
@@ -578,9 +799,11 @@ type FiltroEncomenda = 'aguardando' | 'retirado' | 'todos';
 
 export function EncomendasPage() {
   const { state, session, update, log, notify, saveSignature } = useApp();
+  const { navigate } = useNav();
   const [filtro, setFiltro] = useState<FiltroEncomenda>('aguardando');
   const [busca, setBusca] = useState('');
   const [modalNovo, setModalNovo] = useState(false);
+  const [modalId, setModalId] = useState(false);
   const [retirada, setRetirada] = useState<Package | null>(null);
   const [retirante, setRetirante] = useState('');
   const [desenhou, setDesenhou] = useState(false);
@@ -602,8 +825,20 @@ export function EncomendasPage() {
 
   const lista = visiveis.filter((p) =>
     (filtro === 'todos' || p.status === filtro)
-    && contem(`${p.descricao} ${p.unidade} ${p.destinatario}`, busca),
+    && contem(`${p.descricao} ${p.unidade} ${p.destinatario} ${p.retirante ?? ''}`, busca),
   );
+
+  /** Resumo da retirada para exibir na lista (data/hora, retirante e forma de identificação). */
+  const infoRetirada = (p: Package): string => {
+    if (p.status !== 'retirado') return '';
+    const partes: string[] = [];
+    if (p.retiradoEm) partes.push(`Retirado em ${fmtShort(p.retiradoEm)}${p.retiradoHora ? ` às ${p.retiradoHora}` : ''}`);
+    if (p.retirante || p.entreguePor) partes.push(`por ${p.retirante ?? p.entreguePor}`);
+    if (p.retiradaVia === 'id-morador') partes.push('ID do morador');
+    else if (p.retiradaVia === 'assinatura') partes.push('assinatura');
+    else if (p.retiradaVia === 'nome') partes.push('nome informado');
+    return partes.join(' · ');
+  };
 
   const pontoCanvas = (e: ReactPointerEvent<HTMLCanvasElement>) => {
     const canvas = e.currentTarget;
@@ -664,15 +899,20 @@ export function EncomendasPage() {
       notify('Informe o nome do retirante ou desenhe a assinatura.', 'error');
       return;
     }
+    const nomeRetirante = retirante.trim() || retirada.destinatario;
     update('packages', retirada.id, {
       status: 'retirado',
       retiradoEm: todayISO(),
+      retiradoHora: nowTime(),
       entreguePor: session?.name ?? 'Portaria',
+      retiradoPor: session?.name ?? 'Portaria',
+      retirante: nomeRetirante,
+      retiradaVia: desenhou ? 'assinatura' : 'nome',
     });
     if (desenhou && canvasRef.current) {
-      void saveSignature('packages', retirada.id, retirante.trim() || retirada.destinatario, canvasRef.current.toDataURL('image/png'));
+      void saveSignature('packages', retirada.id, nomeRetirante, canvasRef.current.toDataURL('image/png'));
     }
-    log('Confirmou retirada de encomenda', `${retirada.descricao} · ${retirada.unidade} · retirante: ${retirante.trim() || 'assinatura desenhada'}`);
+    log('Confirmou retirada sem ID', `${retirada.descricao} · ${retirada.unidade} · retirante: ${nomeRetirante}${desenhou ? ' · assinatura desenhada' : ''}`);
     notify(`Retirada confirmada para ${retirada.destinatario}.`);
     setRetirada(null);
     setRetirante('');
@@ -685,10 +925,24 @@ export function EncomendasPage() {
         eyebrow="Operação"
         title="Encomendas"
         subtitle={session?.role === 'morador' ? `Encomendas da unidade ${minhaUnidade || '—'}` : 'Controle de recebimento e retirada na portaria.'}
-        action={
-          <Button icon={<PackageIcon size={16} />} onClick={() => setModalNovo(true)} disabled={!podeOperar}>Registrar encomenda</Button>
-        }
+        action={podeOperar ? (
+          <div className="flex flex-wrap gap-2">
+            <Button variant="secondary" icon={<ScanLine size={16} />} onClick={() => setModalId(true)}>Retirada por ID</Button>
+            <Button icon={<PackageIcon size={16} />} onClick={() => setModalNovo(true)}>Registrar encomenda</Button>
+          </div>
+        ) : undefined}
       />
+
+      {session?.role === 'morador' && (
+        <Card className="flex flex-wrap items-center gap-3 p-4">
+          <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-emerald-50 text-emerald-600"><QrCode size={19} /></span>
+          <div className="min-w-0 flex-1">
+            <p className="text-sm font-bold text-slate-800">Retire sem assinatura usando seu ID de morador</p>
+            <p className="text-xs text-slate-500">Mostre o QR Code ou informe o código exibido em “Minha conta” na portaria.</p>
+          </div>
+          <Button variant="secondary" size="sm" onClick={() => navigate('conta')}>Ver meu ID</Button>
+        </Card>
+      )}
 
       <div className="grid gap-3 sm:grid-cols-3">
         <StatCard label="Aguardando retirada" value={visiveis.filter((p) => p.status === 'aguardando').length} icon={<PackageIcon size={18} />} tone="amber" />
@@ -699,7 +953,7 @@ export function EncomendasPage() {
       <Card className="p-4">
         <div className="relative">
           <Search size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
-          <input className={`${inputClass} pl-10`} value={busca} onChange={(e) => setBusca(e.target.value)} placeholder="Buscar por descrição, unidade ou destinatário" />
+          <input className={`${inputClass} pl-10`} value={busca} onChange={(e) => setBusca(e.target.value)} placeholder="Buscar por descrição, unidade, destinatário ou retirante" />
         </div>
       </Card>
 
@@ -712,7 +966,7 @@ export function EncomendasPage() {
               key={p.id}
               icon={p.status === 'retirado' ? <PackageCheck size={17} className="text-emerald-600" /> : <PackageIcon size={17} />}
               title={p.descricao}
-              subtitle={`${p.unidade} · ${p.destinatario} · Recebido em ${fmtShort(p.recebidoEm)}${p.retiradoEm ? ` · Retirado em ${fmtShort(p.retiradoEm)}` : ''}${p.entreguePor ? ` · Por ${p.entreguePor}` : ''}`}
+              subtitle={`${p.unidade} · ${p.destinatario} · Recebido em ${fmtShort(p.recebidoEm)}${infoRetirada(p) ? ` · ${infoRetirada(p)}` : ''}`}
               right={
                 <div className="flex shrink-0 items-center gap-2">
                   <Badge tone={p.status === 'retirado' ? 'green' : 'amber'}>{p.status === 'retirado' ? 'Retirado' : 'Aguardando'}</Badge>
@@ -720,7 +974,7 @@ export function EncomendasPage() {
                     <button type="button" onClick={() => setVerAssinatura(state.attachments.find((a) => a.entidade === 'packages' && a.registroId === p.id)?.dataUrl ?? null)} className="text-[11px] font-semibold text-brand-600 hover:underline">Ver assinatura</button>
                   )}
                   {p.status === 'aguardando' && podeOperar && (
-                    <Button size="sm" variant="secondary" icon={<PenLine size={14} />} onClick={() => abrirRetirada(p)}>Confirmar retirada</Button>
+                    <Button size="sm" variant="secondary" icon={<PenLine size={14} />} onClick={() => abrirRetirada(p)}>Sem ID</Button>
                   )}
                 </div>
               }
@@ -732,11 +986,12 @@ export function EncomendasPage() {
       )}
 
       <RegistrarEncomendaModal open={modalNovo} onClose={() => setModalNovo(false)} />
+      <RetiradaPorIdModal open={modalId} onClose={() => setModalId(false)} />
 
       <Modal
         open={!!retirada}
         onClose={() => setRetirada(null)}
-        title="Confirmar retirada"
+        title="Retirada sem ID (nome ou assinatura)"
         subtitle={retirada ? `${retirada.descricao} · ${retirada.unidade}` : undefined}
         footer={
           <>
@@ -746,6 +1001,9 @@ export function EncomendasPage() {
         }
       >
         <div className="space-y-4">
+          <p className="rounded-xl bg-slate-50 px-3 py-2.5 text-xs leading-relaxed text-slate-600">
+            Use esta opção quando o morador ou retirante não puder apresentar o ID de morador. A retirada com ID dispensa nome e assinatura.
+          </p>
           <Field label="Nome do retirante" hint="Informe o nome ou deixe apenas a assinatura desenhada.">
             <input className={inputClass} value={retirante} onChange={(e) => setRetirante(e.target.value)} placeholder="Ex.: Carlos Oliveira" />
           </Field>
@@ -784,6 +1042,11 @@ export function EncomendasPage() {
 
 type FiltroVeiculo = 'todos' | 'Morador' | 'Visitante';
 
+/**
+ * Cadastro de veículos (moradores e visitantes).
+ * O registro manual de entrada/saída foi retirado; o controle de acesso por câmeras e leitura automática de placas
+ * está previsto como evolução futura, fora do escopo desta versão.
+ */
 export function VeiculosPage() {
   const { state, session, add, log, notify } = useApp();
   const [filtro, setFiltro] = useState<FiltroVeiculo>('todos');
@@ -795,7 +1058,6 @@ export function VeiculosPage() {
   const [unidade, setUnidade] = useState('');
   const [tipo, setTipo] = useState<Vehicle['tipo']>('Morador');
   const [vaga, setVaga] = useState('');
-  const podeOperar = can(session?.role, 'sindico', 'porteiro', 'admin');
   const podeCadastrar = can(session?.role, 'sindico', 'morador', 'porteiro', 'admin');
   const unidades = state.units.map((u) => `${u.bloco}-${u.numero}`);
 
@@ -835,32 +1097,12 @@ export function VeiculosPage() {
     setModalNovo(false);
   };
 
-  const registrarMovimento = (v: Vehicle, tipoMov: Movement['tipo']) => {
-    if (!podeOperar) {
-      notify('Registros de entrada e saída são restritos à portaria.', 'error');
-      return;
-    }
-    const movimento: Movement = {
-      id: uid(),
-      tipo: tipoMov,
-      nome: `${v.modelo} · ${v.placa}`,
-      unidade: v.unidade,
-      placa: v.placa,
-      via: 'Placa',
-      horario: nowTime(),
-      data: todayISO(),
-    };
-    add('movements', movimento);
-    log(`${tipoMov === 'entrada' ? 'Registrou entrada' : 'Registrou saída'} de veículo`, `${v.placa} · ${v.unidade}`);
-    notify(`${tipoMov === 'entrada' ? 'Entrada' : 'Saída'} registrada para ${v.placa}.`);
-  };
-
   return (
     <div className="space-y-5">
       <PageHeader
         eyebrow="Operação"
         title="Veículos e garagem"
-        subtitle="Cadastro de veículos de moradores e visitantes, com controle de acesso por placa."
+        subtitle="Cadastro de veículos de moradores e visitantes vinculados às unidades."
         action={<Button icon={<Car size={16} />} onClick={() => setModalNovo(true)} disabled={!podeCadastrar}>Cadastrar veículo</Button>}
       />
 
@@ -887,17 +1129,7 @@ export function VeiculosPage() {
               icon={<Car size={17} />}
               title={`${v.placa} · ${v.modelo}`}
               subtitle={`${v.cor} · ${v.unidade}${v.vaga ? ` · Vaga ${v.vaga}` : ''}`}
-              right={
-                <div className="flex shrink-0 items-center gap-2">
-                  <Badge tone={v.tipo === 'Morador' ? 'blue' : 'amber'}>{v.tipo}</Badge>
-                  {podeOperar && (
-                    <>
-                      <Button size="sm" variant="ghost" icon={<LogIn size={14} />} onClick={() => registrarMovimento(v, 'entrada')}>Entrada</Button>
-                      <Button size="sm" variant="ghost" icon={<LogOut size={14} />} onClick={() => registrarMovimento(v, 'saída')}>Saída</Button>
-                    </>
-                  )}
-                </div>
-              }
+              right={<Badge tone={v.tipo === 'Morador' ? 'blue' : 'amber'}>{v.tipo}</Badge>}
             />
           ))}
         </Card>
@@ -909,7 +1141,7 @@ export function VeiculosPage() {
         open={modalNovo}
         onClose={() => setModalNovo(false)}
         title="Cadastrar veículo"
-        subtitle="Informe os dados para liberação de acesso na portaria."
+        subtitle="Informe os dados do veículo e a unidade vinculada."
         footer={
           <>
             <Button variant="secondary" onClick={() => setModalNovo(false)}>Cancelar</Button>
@@ -944,66 +1176,6 @@ export function VeiculosPage() {
           </Field>
         </div>
       </Modal>
-    </div>
-  );
-}
-
-/* ------------------------------------------------------------------ */
-/* Movimentações                                                       */
-/* ------------------------------------------------------------------ */
-
-type FiltroMovimentacao = 'todos' | 'entrada' | 'saída';
-
-export function MovimentacoesPage() {
-  const { state } = useApp();
-  const [filtro, setFiltro] = useState<FiltroMovimentacao>('todos');
-  const [busca, setBusca] = useState('');
-
-  const abas: { id: FiltroMovimentacao; label: string; count: number }[] = [
-    { id: 'todos', label: 'Todas', count: state.movements.length },
-    { id: 'entrada', label: 'Entradas', count: state.movements.filter((m) => m.tipo === 'entrada').length },
-    { id: 'saída', label: 'Saídas', count: state.movements.filter((m) => m.tipo === 'saída').length },
-  ];
-
-  const lista = [...state.movements]
-    .filter((m) => (filtro === 'todos' || m.tipo === filtro)
-      && contem(`${m.nome} ${m.unidade ?? ''} ${m.placa ?? ''} ${m.via}`, busca))
-    .sort((a, b) => b.data.localeCompare(a.data) || b.horario.localeCompare(a.horario));
-
-  return (
-    <div className="space-y-5">
-      <PageHeader eyebrow="Operação" title="Movimentações" subtitle="Histórico de entradas e saídas registradas na portaria." />
-
-      <div className="grid gap-3 sm:grid-cols-3">
-        <StatCard label="Registros no período" value={state.movements.length} icon={<History size={18} />} tone="blue" />
-        <StatCard label="Entradas" value={state.movements.filter((m) => m.tipo === 'entrada').length} icon={<ArrowDownLeft size={18} />} tone="green" />
-        <StatCard label="Saídas" value={state.movements.filter((m) => m.tipo === 'saída').length} icon={<ArrowUpRight size={18} />} tone="amber" />
-      </div>
-
-      <Card className="p-4">
-        <div className="relative">
-          <Search size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
-          <input className={`${inputClass} pl-10`} value={busca} onChange={(e) => setBusca(e.target.value)} placeholder="Buscar por nome, unidade, placa ou via" />
-        </div>
-      </Card>
-
-      <Tabs items={abas} active={filtro} onChange={setFiltro} />
-
-      {lista.length ? (
-        <Card className="overflow-hidden">
-          {lista.map((m) => (
-            <Row
-              key={m.id}
-              icon={m.tipo === 'entrada' ? <ArrowDownLeft size={17} className="text-emerald-600" /> : <ArrowUpRight size={17} className="text-amber-600" />}
-              title={`${m.tipo === 'entrada' ? 'Entrada' : 'Saída'} · ${m.nome}`}
-              subtitle={`${fmtDate(m.data)} às ${m.horario} · ${m.unidade ?? '—'}${m.placa ? ` · ${m.placa}` : ''}`}
-              right={<Badge tone={m.via === 'QR Code' ? 'blue' : m.via === 'Placa' ? 'violet' : 'slate'}>{m.via}</Badge>}
-            />
-          ))}
-        </Card>
-      ) : (
-        <Empty icon={<History size={22} />} title="Nenhuma movimentação encontrada" text="Ajuste os filtros da busca." />
-      )}
     </div>
   );
 }

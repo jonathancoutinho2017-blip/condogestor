@@ -121,9 +121,10 @@ Cartão de crédito, débito automático, split de pagamento entre condomínio e
 
 ## Item 2 — ID próprio do morador para retirada de encomendas e fim do registro manual de entrada e saída
 
-- **Status:** **Em fila** — solicitado, ainda não iniciado. A remoção do registro manual de entrada e saída só deve ser feita junto com esta entrega (ou conforme priorização do usuário); ao concluir, registrar em `RETOMADA.md`.
+- **Status:** **Entregue em 29/12/2026** (ver `RETOMADA.md`, item 31). ID próprio do morador com leitura por câmera/leitor ou digitação, retirada de encomendas por ID sem assinatura e remoção do registro manual de entrada e saída da portaria, preservando o cadastro de veículos. O controle de acesso com câmeras/leitura de placas permanece como evolução futura.
 - **Solicitado em:** 28/12/2026
-- **Prioridade:** a definir
+- **Entregue em:** 29/12/2026
+- **Prioridade:** alta (solicitado diretamente pelo usuário)
 - **Resumo da solicitação:**
   1. Cada morador deve ter um **ID próprio**, que possa ser escaneado na portaria na entrega/retirada de uma encomenda, para que o morador não perca tempo assinando na portaria.
   2. **Retirar da portaria o registro manual de entrada e saída.** Esse controle de acesso deve ficar guardado para possível implementação futura junto com outros componentes — por exemplo, câmeras de segurança com leitura de placas —, o que por ora foge do objetivo atual.
@@ -157,20 +158,22 @@ Cartão de crédito, débito automático, split de pagamento entre condomínio e
 - Endpoint dedicado de retirada por ID (ex.: `POST /api/packages/pickup` ou `POST /api/packages/:id/pickup-by-resident-id`) com validação no servidor, autorização para portaria/síndico/admin, limite de tentativas e auditoria; a validação de convite QR atual pode servir de referência.
 - Remoção da UI e das rotas/indicadores de movimentação manual; decidir o destino do histórico já gravado em `movements` antes de alterar o banco.
 
-### Pontos em aberto
+### Decisões tomadas na implementação (29/12/2026)
 
-- Formato do ID (QR Code, código de barras/Code 128 ou código curto alfanumérico) e se a leitura por câmera funcionará tanto no navegador quanto no APK, incluindo permissões de câmera.
-- Quem pode retirar a encomenda com o ID: somente o próprio morador, ou também dependentes/pessoas autorizadas por ele? O que fazer quando outra pessoa for buscar?
-- A assinatura desenhada e o nome do retirante continuam como alternativa/obrigatórios quando o ID não for apresentado, ou saem de vez?
-- Exatamente quais itens do registro de entrada e saída saem (tela Movimentações, cartões do painel, botões de veículos, movimentos criados pela validação de convite QR) e se o histórico existente será exportado, mantido oculto ou descartado.
-- O controle de acesso com câmeras/leitura de placas fica registrado como evolução futura sem prazo e fora do objetivo atual.
+- **Formato do ID:** código alfanumérico curto `XXXX-XXXX` (8 símbolos de `ABCDEFGHJKMNPQRSTUVWXYZ23456789`, sem I/L/O/0/1, cerca de 40 bits), aleatório, estável e único por condomínio (`users.codigo_morador` com índice único parcial), sem dados pessoais embutidos. O QR Code pessoal carrega `CONDOGESTOR:MORADOR:V1:XXXX-XXXX` e é gerado localmente no app; a portaria aceita o QR completo ou o código digitado (com/sem hífen, espaços ou minúsculas).
+- **Leitura por câmera:** `jsQR` + `getUserMedia` processam o QR localmente no navegador (disponível em HTTPS ou localhost) e também no APK, que declara a permissão `CAMERA` no `AndroidManifest.xml` (solicitada em tempo de execução pelo WebView do Capacitor). Leitores que digitam o código e a digitação manual continuam funcionando como alternativa.
+- **Quem pode retirar com o ID:** o ID identifica o morador ativo e a unidade dele; qualquer encomenda `aguardando` da unidade pode ser confirmada com o ID (morador, dependente ou pessoa autorizada que esteja com o ID). Cada consulta e retirada registra o morador identificado e o operador.
+- **Assinatura e retirante:** a retirada por ID **não exige assinatura desenhada** nem nome digitado; grava data/hora, operador, morador identificado e `retiradaVia: 'id-morador'`. A retirada sem ID continua disponível como alternativa (“Sem ID”), com nome ou assinatura desenhada, registrando `retiradaVia: 'nome'` ou `'assinatura'`.
+- **Itens removidos do registro manual de entrada e saída:** tela e rota “Movimentações” (`MovimentacoesPage`), cartões “Entradas hoje”/“Saídas hoje” e lista “Últimas movimentações” do painel da portaria, indicadores de entradas/saídas e “Movimentações de hoje”/“Últimas movimentações” do Dashboard, “Validações QR” e textos de movimentações em Segurança/Admin, botões “Entrada”/“Saída” em Veículos e a criação automática de `Movement` em `POST /api/invites/validate`. A criação manual de movimentações foi bloqueada no servidor (403 para todos os perfis); o histórico já gravado na coleção `movements` foi mantido no banco, sem novas gravações.
+- **Cadastro de veículos:** preservado com CRUD completo (placa, modelo, cor, unidade, tipo e vaga), agora somente como cadastro, sem botões de entrada/saída e sem menção a controle de acesso por placa.
+- **Câmeras/leitura de placas:** o controle de acesso com câmeras e OCR de placas fica registrado como evolução futura sem prazo, fora do objetivo atual (ver `README.md` e `RETOMADA.md`).
 
-### Critérios de aceite (rascunho)
+### Critérios de aceite
 
-- [ ] Cada morador ativo possui um ID próprio, único por condomínio, exibido no app e validado no servidor, sem dados pessoais embutidos.
-- [ ] A portaria lê o ID do morador e confirma a retirada da encomenda sem exigir assinatura desenhada (ou com assinatura opcional, conforme regra definida).
-- [ ] Tentativas com ID inválido, de outro condomínio, de morador inativo ou de encomenda já retirada/ de outra unidade são bloqueadas e auditadas.
-- [ ] O registro manual de entrada e saída sai da portaria (UI, ações e indicadores definidos), sem afetar o cadastro de veículos.
-- [ ] O cadastro de veículos continua funcionando para cadastrar, consultar, editar e excluir veículos.
-- [ ] O controle de acesso com câmeras/leitura de placas permanece documentado como evolução futura, fora desta entrega.
-- [ ] Testes automatizados, documentação, relatório/slides e APK atualizados ao concluir.
+- [x] Cada morador ativo possui um ID próprio, único por condomínio, exibido no app e validado no servidor, sem dados pessoais embutidos.
+- [x] A portaria lê o ID do morador e confirma a retirada da encomenda sem exigir assinatura desenhada (ou com assinatura opcional, conforme regra definida).
+- [x] Tentativas com ID inválido, de outro condomínio, de morador inativo ou de encomenda já retirada/ de outra unidade são bloqueadas e auditadas.
+- [x] O registro manual de entrada e saída sai da portaria (UI, ações e indicadores definidos), sem afetar o cadastro de veículos.
+- [x] O cadastro de veículos continua funcionando para cadastrar, consultar, editar e excluir veículos.
+- [x] O controle de acesso com câmeras/leitura de placas permanece documentado como evolução futura, fora desta entrega.
+- [x] Testes automatizados, documentação, relatório/slides e APK atualizados ao concluir.

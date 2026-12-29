@@ -27,7 +27,7 @@ const CONDOMINIOS = condominios.map((c) => ({ ...c, atual: c.id === 'c-1' }));
 
 const MODULOS = [
   { nome: 'Comunicados e avisos', descricao: 'Mural, comunicados fixados e convocações.' },
-  { nome: 'Portaria digital', descricao: 'Controle de acesso, movimentações e encomendas.' },
+  { nome: 'Portaria digital', descricao: 'Convites QR, veículos e encomendas com retirada por ID do morador.' },
   { nome: 'Convites QR Code', descricao: 'Tokens de visitante, prestador e evento.' },
   { nome: 'Reservas de áreas', descricao: 'Agenda de salão, churrasqueira e quadra.' },
   { nome: 'Enquetes e votações', descricao: 'Consultas e deliberações online.' },
@@ -592,7 +592,7 @@ export function SegurancaPage() {
         <StatCard label="Recursos ativos" value={RECURSOS_SEGURANCA.length} icon={<ShieldCheck size={18} />} tone="green" />
         <StatCard label="Ações auditadas" value={state.audit.length} icon={<History size={18} />} tone="blue" />
         <StatCard label="Convites ativos" value={state.invites.filter((i) => i.status === 'ativo').length} icon={<ScanLine size={18} />} tone="violet" />
-        <StatCard label="Validações QR" value={state.movements.filter((m) => m.via === 'QR Code').length} icon={<KeyRound size={18} />} tone="amber" />
+        <StatCard label="Retiradas por ID" value={state.packages.filter((p) => p.retiradaVia === 'id-morador').length} icon={<KeyRound size={18} />} tone="amber" />
       </div>
 
       <div>

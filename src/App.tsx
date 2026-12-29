@@ -10,7 +10,7 @@ import { DashboardPage } from './pages/Dashboard';
 import { LoginPage } from './pages/Login';
 import { ComunicadosPage, EnquetesPage, MensagensPage, OcorrenciasPage } from './pages/Communication';
 import { ReservasPage } from './pages/Reservas';
-import { ConvitesPage, EmergenciasPage, EncomendasPage, MovimentacoesPage, PortariaPage, VeiculosPage } from './pages/Portaria';
+import { ConvitesPage, EmergenciasPage, EncomendasPage, PortariaPage, VeiculosPage } from './pages/Portaria';
 import { PrestadorPage } from './pages/Prestador';
 import { DocumentosPage, FuncionariosPage, MoradoresPage, UnidadesPage } from './pages/Cadastros';
 import { FinanceiroPage } from './pages/Financeiro';
@@ -208,7 +208,6 @@ export default function App() {
     convites: <ConvitesPage />,
     encomendas: <EncomendasPage />,
     veiculos: <VeiculosPage />,
-    movimentacoes: <MovimentacoesPage />,
     emergencias: <EmergenciasPage />,
     moradores: <MoradoresPage />,
     unidades: <UnidadesPage />,
